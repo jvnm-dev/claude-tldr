@@ -20,7 +20,7 @@ const SETTINGS_DEFAULTS = {
   customPrompt: '',
 };
 
-const PROMPT_VERSION = 'v6'; // keep in step with the host: a new version ignores old cached TL;DRs
+const PROMPT_VERSION = 'v7'; // keep in step with the host: a new version ignores old cached TL;DRs
 
 // ---------- cache ----------
 let memCache = null; // Map key -> { summary, at }

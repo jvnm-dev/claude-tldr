@@ -51,7 +51,7 @@
   const LABEL_LINE_RE = /^[^\s:：].{0,45}?\s?[:：]\s+\S/;
 
   let settings = null;
-  const processed = new WeakMap(); // element -> signature of the processed text
+  let processed = new WeakMap(); // element -> signature of the processed text
   const dismissed = new Set(); // signatures dismissed by hand (this session)
 
   // ---------------- settings ----------------
@@ -59,7 +59,28 @@
     const res = await api.runtime.sendMessage({ type: 'settings' });
     settings = res?.ok ? res.data : null;
   }
-  api.storage.onChanged.addListener(() => loadSettings().then(scheduleScan));
+  // Settings that change what a TL;DR says: redo the ones on screen (debounced, the popup saves while typing)
+  const OUTPUT_KEYS = ['model', 'summaryLang', 'lang', 'customPrompt'];
+  let redoTimer = null;
+  api.storage.onChanged.addListener((changes) => {
+    const redo = Object.keys(changes).some((k) => OUTPUT_KEYS.includes(k));
+    loadSettings().then(() => {
+      scheduleScan();
+      if (!redo) return;
+      clearTimeout(redoTimer);
+      redoTimer = setTimeout(redoBoxes, 1500);
+    });
+  });
+
+  function redoBoxes() {
+    for (const host of document.querySelectorAll(`[${BOX_ATTR}]`)) {
+      const el = host.nextElementSibling;
+      if (el) el.style.display = '';
+      host.remove();
+    }
+    processed = new WeakMap();
+    scheduleScan(document.body);
+  }
 
   const activeHere = () => settings?.enabled && globalThis.TLDR_SITES.matchSite(location, settings.sites);
 
@@ -281,6 +302,9 @@
     button:hover { opacity: 1; background: rgba(217,119,87,.15); }
     ul { margin: 2px 0 0; padding-inline-start: 18px; } li { margin: 2px 0; } li::marker { color: #d97757; }
     p { margin: 0 0 3px; }
+    code { font: .9em/1.3 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; padding: 1px 5px; border-radius: 5px;
+      background: rgba(0,0,0,.08); border: 1px solid rgba(0,0,0,.08); white-space: break-spaces; overflow-wrap: anywhere; }
+    @media (prefers-color-scheme: dark) { code { background: rgba(255,255,255,.1); border-color: rgba(255,255,255,.12); } }
     .muted { opacity: .7; font-style: italic; margin-top: 4px; }
     .err { color: #c0392b; margin-top: 4px; white-space: pre-wrap; }
     .retry { color: #c2603f; font-weight: 600; margin-top: 4px; display: inline-block; }
@@ -336,23 +360,33 @@
     };
   }
 
+  // `code` becomes real inline code (commands, paths, names), the rest stays plain text
+  function fillInline(node, text) {
+    text.split(/`([^`\n]+)`/).forEach((part, i) => {
+      if (!part) return;
+      if (i % 2) { const c = document.createElement('code'); c.textContent = part; node.append(c); }
+      else node.append(part);
+    });
+  }
+
   function renderSummary(summary) {
     const frag = document.createDocumentFragment();
     const lines = summary.split('\n').map((l) => l.trim()).filter(Boolean);
     const BULLET = /^([-*•]|\d+[.)])\s+/;
     let ul = null;
     for (const line of lines) {
-      const text = line.replace(BULLET, '').replace(/\*\*/g, '');
+      const text = line.replace(BULLET, '').replace(/\*\*/g, '').replace(/^```\w*$/, '');
+      if (!text) continue;
       // bullets go in a list, plain sentences stay plain text
       if (BULLET.test(line) && lines.length > 1) {
         if (!ul) { ul = document.createElement('ul'); frag.append(ul); }
         const li = document.createElement('li');
-        li.textContent = text;
+        fillInline(li, text);
         ul.append(li);
       } else {
         ul = null;
         const p = document.createElement('p');
-        p.textContent = text;
+        fillInline(p, text);
         frag.append(p);
       }
     }
