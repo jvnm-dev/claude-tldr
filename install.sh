@@ -40,9 +40,16 @@ case "$(uname)" in
   *) fail "Unsupported OS (macOS and Linux only)" ;;
 esac
 
+# The host is copied here, outside the repo: browsers can always run it, wherever the repo lives
+# (macOS won't let a browser run files from ~/Documents, ~/Desktop or ~/Downloads).
+if [[ "$(uname)" == Darwin ]]; then HOST_DIR="$HOME/Library/Application Support/claude-tldr"
+else HOST_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/claude-tldr"; fi
+WRAPPER="$HOST_DIR/tldr_host.sh"
+
 if [[ "${1:-}" == "--uninstall" ]]; then
   for d in "${FF_DIRS[@]}" "${CH_DIRS[@]}"; do rm -f "$d/$NAME.json"; done
-  rm -f "$DIR/host/tldr_host.sh"
+  rm -rf "$HOST_DIR"
+  rm -f "$DIR/host/tldr_host.sh" # left by older versions
   ok "Uninstalled. The cache is still in ~/.cache/claude-tldr (delete it if you like)."
   exit 0
 fi
@@ -59,12 +66,10 @@ if [[ "${1:-}" == "--check" ]]; then
     if [[ -x "$p" ]]; then ok "$f"; else warn "$f points to $p, which is missing: run ./install.sh again"; fi
   done
   (( found )) || warn "No browser registration found: run ./install.sh"
-  case "$DIR" in
-    "$HOME/Documents"*|"$HOME/Desktop"*|"$HOME/Downloads"*)
-      [[ "$(uname)" == Darwin ]] && warn "macOS may stop browsers from running files in $DIR. Move the folder (e.g. ~/claude-tldr) and run ./install.sh again" ;;
-  esac
+  grep -q "$HOST_DIR" "${FF_DIRS[0]}/$NAME.json" 2>/dev/null || warn "Registration from an older version: run ./install.sh again"
+  cmp -s "$DIR/host/tldr_host.js" "$HOST_DIR/tldr_host.js" || warn "Installed host is out of date: run ./install.sh again"
   [[ -e /snap/bin/firefox ]] && warn "Snap Firefox detected: it may not be allowed to start local programs. Use the .deb or Mozilla's own build if the popup stays red"
-  if [[ -x "$DIR/host/tldr_host.sh" ]]; then
+  if [[ -x "$WRAPPER" ]]; then
     echo "  Talking to the host like a browser would..."
     "$(command -v node)" -e '
       const {spawn}=require("child_process");
@@ -76,9 +81,9 @@ if [[ "${1:-}" == "--check" ]]; then
       p.stdout.on("data",d=>{o=Buffer.concat([o,d]); if(o.length>=4&&o.length>=4+o.readUInt32LE(0)){const r=JSON.parse(o.subarray(4,4+o.readUInt32LE(0)));
         done(r.ok ? "  host OK, Claude "+(r.loggedIn?"signed in":"NOT signed in: run claude auth login") : "  host error: "+r.error, r.ok&&r.loggedIn?0:1);}});
       p.on("exit",c=>done("  host exited (code "+c+")"+(e?": "+e.trim():""),1));
-    ' "$DIR/host/tldr_host.sh" && ok "Host works. If the popup is still red, reload the extension, then send the error shown in the popup"
+    ' "$WRAPPER" && ok "Host works. If the popup is still red, reload the extension, then send the error shown in the popup"
   else
-    warn "host/tldr_host.sh is missing: run ./install.sh"
+    warn "Host not installed: run ./install.sh"
   fi
   exit 0
 fi
@@ -103,12 +108,14 @@ else
 fi
 
 # 2. host launcher (browsers start it with a minimal PATH, so absolute paths are baked in)
-WRAPPER="$DIR/host/tldr_host.sh"
+mkdir -p "$HOST_DIR"
+cp "$DIR/host/tldr_host.js" "$HOST_DIR/tldr_host.js"
+rm -f "$DIR/host/tldr_host.sh" # left by older versions
 cat > "$WRAPPER" <<EOF
 #!/bin/bash
 export PATH="$(dirname "$CLAUDE"):$(dirname "$NODE"):/usr/bin:/bin:/usr/sbin:/sbin"
 export CLAUDE_BIN="$CLAUDE"
-exec "$NODE" "$DIR/host/tldr_host.js" "\$@"
+exec "$NODE" "$HOST_DIR/tldr_host.js" "\$@"
 EOF
 chmod +x "$WRAPPER"
 
@@ -153,5 +160,5 @@ All set. Now load the extension in your browser:
   Chrome:  open chrome://extensions → turn on "Developer mode"
            → "Load unpacked" → pick $DIR/extension
 
-If you move this folder, run ./install.sh again.
+After a git pull, run ./install.sh again to update the host.
 EOF
