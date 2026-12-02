@@ -1,5 +1,6 @@
 const api = globalThis.browser ?? globalThis.chrome;
 const { LANGS, resolveLang, t, langInfo } = globalThis.TLDR_I18N;
+const { normalizeSite, matchSite } = globalThis.TLDR_SITES;
 const $ = (id) => document.getElementById(id);
 const send = (msg) => api.runtime.sendMessage(msg);
 const save = (obj) => api.storage.sync.set(obj);
@@ -11,13 +12,14 @@ const toSensitivity = (thr) => Math.min(10, Math.max(1, 13 - thr));
 let s = null; // settings
 let lang = 'en';
 let hostname = null;
+let tabUrl = null;
 let lastStatus = null;
 
 async function init() {
   try {
     const [tab] = await api.tabs.query({ active: true, currentWindow: true });
     const u = new URL(tab.url);
-    if (/^https?:$/.test(u.protocol)) hostname = u.hostname;
+    if (/^https?:$/.test(u.protocol)) { hostname = u.hostname; tabUrl = u; }
   } catch {}
 
   s = (await send({ type: 'settings' })).data;
@@ -35,10 +37,24 @@ async function init() {
 function bindControls() {
   $('enabled').onchange = (e) => { s.enabled = e.target.checked; save({ enabled: s.enabled }); render(); };
   $('site').onchange = (e) => {
-    const set = new Set(s.disabledHosts);
-    e.target.checked ? set.delete(hostname) : set.add(hostname);
-    s.disabledHosts = [...set];
-    save({ disabledHosts: s.disabledHosts });
+    // on: add this host; off: remove every pattern that matches this page
+    setSites(e.target.checked
+      ? [...s.sites, hostname]
+      : s.sites.filter((p) => !matchSite(tabUrl, [p])));
+  };
+  $('addSite').onsubmit = (e) => {
+    e.preventDefault();
+    const input = $('siteInput');
+    const p = normalizeSite(input.value);
+    input.classList.toggle('bad', !p);
+    if (!p) return;
+    input.value = '';
+    setSites([...s.sites, p]);
+  };
+  $('siteInput').oninput = (e) => e.target.classList.remove('bad');
+  $('sites').onclick = (e) => {
+    const p = e.target.closest('button')?.dataset.site;
+    if (p) setSites(s.sites.filter((x) => x !== p));
   };
   $('sensitivity').oninput = (e) => { $('thresholdOut').textContent = `${e.target.value}/10`; };
   $('sensitivity').onchange = (e) => { s.threshold = toThreshold(Number(e.target.value)); save({ threshold: s.threshold }); };
@@ -79,6 +95,12 @@ function bindControls() {
   };
 }
 
+function setSites(list) {
+  s.sites = [...new Set(list)];
+  save({ sites: s.sites });
+  render();
+}
+
 function render() {
   lang = resolveLang(s.lang);
   const info = langInfo(lang);
@@ -109,7 +131,15 @@ function render() {
   const parts = t(lang, 'enabled_site', { host: '\u0000' }).split('\u0000');
   const h = document.createElement('span'); h.className = 'host'; h.textContent = hostname || t(lang, 'this_site');
   siteLabel.append(parts[0], h, parts[1] ?? '');
-  $('site').checked = !s.disabledHosts.includes(hostname);
+  $('site').checked = !!tabUrl && matchSite(tabUrl, s.sites);
+  $('siteInput').placeholder = t(lang, 'site_ph');
+  $('sites').replaceChildren(...s.sites.map((p) => {
+    const li = document.createElement('li');
+    const b = document.createElement('button');
+    b.type = 'button'; b.dataset.site = p; b.textContent = '✕'; b.title = p;
+    li.append(p, b);
+    return li;
+  }));
   $('site').disabled = !hostname || !s.enabled;
 
   const sens = toSensitivity(s.threshold);

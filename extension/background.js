@@ -12,7 +12,7 @@ const SETTINGS_DEFAULTS = {
   model: 'haiku',
   minChars: 400,
   threshold: 6,
-  disabledHosts: [],
+  sites: globalThis.TLDR_SITES.DEFAULT_SITES,
   showButton: false,
   verifyDoubtful: true,
   lang: 'auto',
@@ -126,7 +126,7 @@ api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         return native({ type: 'clearCache' });
       }
       case 'settings': return getSettings();
-      default: throw new Error(`message inconnu: ${msg.type}`);
+      default: throw new Error(`unknown message: ${msg.type}`);
     }
   })().then(
     (data) => sendResponse({ ok: true, data }),

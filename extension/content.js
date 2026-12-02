@@ -61,8 +61,7 @@
   }
   api.storage.onChanged.addListener(() => loadSettings().then(scheduleScan));
 
-  const activeHere = () =>
-    settings?.enabled && !settings.disabledHosts.includes(location.hostname);
+  const activeHere = () => settings?.enabled && globalThis.TLDR_SITES.matchSite(location, settings.sites);
 
   // ---------------- detection ----------------
   const signature = (text) => `${text.length}:${text.slice(0, 120)}:${text.slice(-60)}`;
@@ -76,7 +75,7 @@
     const lower = text.toLowerCase();
     const s = {};
 
-    // mention explicite d'une IA
+    // explicit mention of an AI
     s.mention = AI_CUE_RE.test(text) ? 4 : AI_NAME_RE.test(text.slice(0, 200)) ? 2 : 0;
 
     // structure : listes, titres, lignes "Label : ...", mise en forme
@@ -449,7 +448,10 @@
     }
   }
 
+  let lastHref = location.href;
   new MutationObserver((muts) => {
+    // SPA navigation (Jira /jira -> /browse): rescan the whole page, the allowlist may now match
+    if (location.href !== lastHref) { lastHref = location.href; scheduleScan(document.body); }
     for (const m of muts) {
       const t = m.target.nodeType === 1 ? m.target : m.target.parentElement;
       if (!t || t.closest(`[${BOX_ATTR}]`) || ourHosts.has(t)) continue;

@@ -25,6 +25,10 @@
       enabled_site: 'On {host}',
       this_site: 'this site',
       sec_detection: 'Detection',
+      sec_sites: 'Sites',
+      sites_help: 'Only these sites are scanned.',
+      add: 'Add',
+      site_ph: 'e.g. *.example.com/path',
       threshold: 'Sensitivity',
       threshold_more: 'More summaries',
       threshold_less: 'Fewer',
@@ -70,6 +74,10 @@
       enabled_site: 'Sur {host}',
       this_site: 'ce site',
       sec_detection: 'Détection',
+      sec_sites: 'Sites',
+      sites_help: 'Seuls ces sites sont analysés.',
+      add: 'Ajouter',
+      site_ph: 'ex. *.exemple.com/chemin',
       threshold: 'Sensibilité',
       threshold_more: 'Plus de résumés',
       threshold_less: 'Moins',
@@ -115,6 +123,10 @@
       enabled_site: 'En {host}',
       this_site: 'este sitio',
       sec_detection: 'Detección',
+      sec_sites: 'Sitios',
+      sites_help: 'Solo se analizan estos sitios.',
+      add: 'Añadir',
+      site_ph: 'p. ej. *.ejemplo.com/ruta',
       threshold: 'Sensibilidad',
       threshold_more: 'Más resúmenes',
       threshold_less: 'Menos',
@@ -160,6 +172,10 @@
       enabled_site: '在 {host} 上',
       this_site: '此网站',
       sec_detection: '检测',
+      sec_sites: '网站',
+      sites_help: '只扫描这些网站。',
+      add: '添加',
+      site_ph: '例如 *.example.com/path',
       threshold: '灵敏度',
       threshold_more: '更多摘要',
       threshold_less: '更少',
@@ -205,6 +221,10 @@
       enabled_site: '{host} पर',
       this_site: 'इस साइट',
       sec_detection: 'पहचान',
+      sec_sites: 'साइटें',
+      sites_help: 'केवल इन साइटों को स्कैन किया जाता है।',
+      add: 'जोड़ें',
+      site_ph: 'जैसे *.example.com/path',
       threshold: 'संवेदनशीलता',
       threshold_more: 'ज़्यादा सारांश',
       threshold_less: 'कम',
@@ -250,6 +270,10 @@
       enabled_site: 'على {host}',
       this_site: 'هذا الموقع',
       sec_detection: 'الكشف',
+      sec_sites: 'المواقع',
+      sites_help: 'يتم فحص هذه المواقع فقط.',
+      add: 'إضافة',
+      site_ph: 'مثال: *.example.com/path',
       threshold: 'الحساسية',
       threshold_more: 'ملخصات أكثر',
       threshold_less: 'أقل',
@@ -296,6 +320,30 @@
     const str = M[lang]?.[key] ?? M.en[key] ?? key;
     return str.replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? '');
   }
+
+  // Site allowlist. Pattern = host[/path]; "*." matches the domain and its subdomains,
+  // the path is a prefix ("*.atlassian.net/jira" matches acme.atlassian.net/jira/...).
+  const DEFAULT_SITES = ['chat.google.com', 'mail.google.com/chat', '*.atlassian.net/jira', '*.atlassian.net/browse'];
+
+  function normalizeSite(input) {
+    let p = String(input || '').trim().toLowerCase().replace(/^[a-z]+:\/\//, '').replace(/[?#].*$/, '').replace(/\/+$/, '');
+    if (!p || /\s/.test(p) || !/^(\*\.)?[a-z0-9.-]+(:\d+)?(\/.*)?$/.test(p)) return null;
+    return p;
+  }
+
+  function matchSite(loc, patterns) {
+    const host = loc.hostname.toLowerCase();
+    const path = loc.pathname.toLowerCase();
+    return (patterns || []).some((p) => {
+      const i = p.indexOf('/');
+      const h = i < 0 ? p : p.slice(0, i);
+      const pre = i < 0 ? '' : p.slice(i);
+      const hostOk = h.startsWith('*.') ? host === h.slice(2) || host.endsWith(h.slice(1)) : host === h;
+      return hostOk && (!pre || path === pre || path.startsWith(pre.endsWith('/') ? pre : pre + '/'));
+    });
+  }
+
+  globalThis.TLDR_SITES = { DEFAULT_SITES, normalizeSite, matchSite };
 
   globalThis.TLDR_I18N = { LANGS, M, resolveLang, t, langInfo: (c) => LANGS.find((l) => l.code === c) || LANGS[0] };
 })();
