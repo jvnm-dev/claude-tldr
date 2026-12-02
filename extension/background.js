@@ -16,7 +16,7 @@ const SETTINGS_DEFAULTS = {
   showButton: false,
   verifyDoubtful: true,
   lang: 'auto',
-  summaryLang: 'source',
+  summaryLang: 'ui', // 'ui' = the extension's language, 'source' = the message's, or a language code
   customPrompt: '',
 };
 
@@ -88,7 +88,11 @@ async function getSettings() {
 }
 
 // language forced on the TL;DR ('' = the message's own)
-const outLangOf = (st) => (st.summaryLang === 'ui' ? langInfo(resolveLang(st.lang)).english : '');
+const outLangOf = (st) => {
+  if (st.summaryLang === 'source') return '';
+  const code = !st.summaryLang || st.summaryLang === 'ui' ? resolveLang(st.lang) : st.summaryLang;
+  return langInfo(code).english;
+};
 
 const customOf = (st) => String(st.customPrompt || '').trim().slice(0, 1000);
 const keyOf = (st, mode, text) =>

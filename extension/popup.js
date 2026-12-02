@@ -63,7 +63,8 @@ function bindControls() {
   for (const id of ['verifyDoubtful', 'showButton']) {
     $(id).onchange = (e) => { s[id] = e.target.checked; save({ [id]: s[id] }); };
   }
-  for (const id of ['model', 'summaryLang']) {
+  $('summaryLang').onchange = (e) => { s.summaryLang = e.target.value; save({ summaryLang: s.summaryLang }); };
+  for (const id of ['model']) {
     $(id).onclick = (e) => {
       const v = e.target.closest('button')?.dataset.v;
       if (!v) return;
@@ -161,7 +162,14 @@ function render() {
   if (document.activeElement !== $('customPrompt')) $('customPrompt').value = s.customPrompt || '';
   $('customPrompt').placeholder = t(lang, 'custom_prompt_ph');
   $('showButton').checked = s.showButton;
-  for (const id of ['model', 'summaryLang']) {
+  const opts = [
+    { v: 'ui', label: `🌐 ${t(lang, 'summary_lang_ui')} (${info.name})` },
+    { v: 'source', label: `💬 ${t(lang, 'summary_lang_source')}` },
+    ...LANGS.map((l) => ({ v: l.code, label: `${l.flag} ${l.name}` })),
+  ];
+  $('summaryLang').replaceChildren(...opts.map((o) => new Option(o.label, o.v)));
+  $('summaryLang').value = s.summaryLang || 'ui';
+  for (const id of ['model']) {
     for (const b of $(id).querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.v === s[id]));
   }
 }
