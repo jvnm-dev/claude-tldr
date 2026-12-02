@@ -1,0 +1,152 @@
+// Background: queue to the native host + local cache (storage.local).
+// Chrome (service worker) loads i18n.js here; Firefox loads it through manifest.background.scripts
+if (!globalThis.TLDR_I18N && typeof importScripts === 'function') importScripts('i18n.js');
+const api = globalThis.browser ?? globalThis.chrome;
+const { resolveLang, t, langInfo } = globalThis.TLDR_I18N;
+const HOST = 'claude_tldr';
+const MAX_CONCURRENT = 2;
+const CACHE_MAX = 1000;
+
+const SETTINGS_DEFAULTS = {
+  enabled: true,
+  model: 'haiku',
+  minChars: 400,
+  threshold: 6,
+  disabledHosts: [],
+  showButton: false,
+  verifyDoubtful: true,
+  lang: 'auto',
+  summaryLang: 'source',
+};
+
+// ---------- cache ----------
+let memCache = null; // Map key -> { summary, at }
+const inflight = new Map(); // key -> Promise
+
+async function loadCache() {
+  if (memCache) return memCache;
+  const { tldrCache = {} } = await api.storage.local.get('tldrCache');
+  memCache = new Map(Object.entries(tldrCache));
+  return memCache;
+}
+
+let saveTimer = null;
+function persistCache() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(async () => {
+    // keep the CACHE_MAX most recent entries
+    const entries = [...memCache.entries()].sort((a, b) => b[1].at - a[1].at).slice(0, CACHE_MAX);
+    memCache = new Map(entries);
+    await api.storage.local.set({ tldrCache: Object.fromEntries(entries) });
+  }, 1000);
+}
+
+async function sha256(str) {
+  const data = new TextEncoder().encode(str);
+  const hash = await crypto.subtle.digest('SHA-256', data);
+  return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+const normalize = (t) => t.replace(/\s+/g, ' ').trim();
+
+// ---------- native host ----------
+let active = 0;
+const queue = [];
+
+function native(msg) {
+  return new Promise((resolve, reject) => {
+    const run = async () => {
+      active++;
+      try {
+        // time limit: a call that never returns must not block the queue
+        const res = await Promise.race([
+          api.runtime.sendNativeMessage(HOST, { id: Date.now(), ...msg }),
+          new Promise((_, rej) => setTimeout(() => rej(new Error('native host not responding (110 s)')), 110_000)),
+        ]);
+        if (!res?.ok) throw new Error(res?.error || 'empty response from host');
+        resolve(res);
+      } catch (e) {
+        reject(new Error(String(e?.message || e)));
+      } finally {
+        active--;
+        queue.shift()?.();
+      }
+    };
+    active < MAX_CONCURRENT ? run() : queue.push(run);
+  });
+}
+
+async function getSettings() {
+  return { ...SETTINGS_DEFAULTS, ...(await api.storage.sync.get(null)) };
+}
+
+// language forced on the TL;DR ('' = the message's own)
+const outLangOf = (st) => (st.summaryLang === 'ui' ? langInfo(resolveLang(st.lang)).english : '');
+
+async function summarize(text, mode = 'summarize') {
+  const st = await getSettings();
+  const { model } = st;
+  const outLang = outLangOf(st);
+  const key = await sha256(`${mode}|${model}|${outLang}|${normalize(text)}`);
+  const cache = await loadCache();
+  const hit = cache.get(key);
+  if (hit) return { summary: hit.summary, notAi: hit.summary === 'NOT_AI', cached: true, key };
+  if (inflight.has(key)) return inflight.get(key);
+
+  const p = native({ type: 'summarize', text, model, mode, outLang })
+    .then((res) => {
+      cache.set(key, { summary: res.summary, at: Date.now() });
+      persistCache();
+      return { summary: res.summary, notAi: res.summary === 'NOT_AI', cached: res.cached, key };
+    })
+    .finally(() => inflight.delete(key));
+  inflight.set(key, p);
+  return p;
+}
+
+// ---------- messages ----------
+api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  (async () => {
+    switch (msg.type) {
+      case 'summarize': return summarize(msg.text, msg.mode);
+      case 'peekCache': {
+        // instant answer when already in the local cache (no host call)
+        const st = await getSettings();
+        const key = await sha256(`summarize|${st.model}|${outLangOf(st)}|${normalize(msg.text)}`);
+        const hit = (await loadCache()).get(key);
+        return hit ? { summary: hit.summary, cached: true, key } : null;
+      }
+      case 'status': {
+        const res = await native({ type: 'status' });
+        return { ...res, localCache: (await loadCache()).size };
+      }
+      case 'clearCache': {
+        memCache = new Map();
+        await api.storage.local.set({ tldrCache: {} });
+        return native({ type: 'clearCache' });
+      }
+      case 'settings': return getSettings();
+      default: throw new Error(`message inconnu: ${msg.type}`);
+    }
+  })().then(
+    (data) => sendResponse({ ok: true, data }),
+    (e) => sendResponse({ ok: false, error: String(e.message || e) }),
+  );
+  return true; // async response
+});
+
+// ---------- context menu: TL;DR of a selection ----------
+async function menuTitle() {
+  return t(resolveLang((await getSettings()).lang), 'menu_selection');
+}
+api.runtime.onInstalled.addListener(async () => {
+  api.contextMenus.create({ id: 'tldr-selection', title: await menuTitle(), contexts: ['selection'] });
+});
+api.storage.onChanged.addListener(async (changes) => {
+  if (changes.lang) api.contextMenus.update('tldr-selection', { title: await menuTitle() });
+});
+
+api.contextMenus.onClicked.addListener((info, tab) => {
+  if (info.menuItemId !== 'tldr-selection' || !tab?.id) return;
+  api.tabs.sendMessage(tab.id, { type: 'tldrSelection', text: info.selectionText }, { frameId: info.frameId ?? 0 });
+});

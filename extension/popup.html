@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Claude TL;DR</title>
+<style>
+  :root {
+    --bg: #faf9f5; --card: #ffffff; --ink: #1f1e1d; --muted: #6f6b66; --line: #ebe7df;
+    --accent: #d97757; --accent-ink: #c2603f; --accent-soft: rgba(217,119,87,.12);
+    --ok: #2f8a4e; --ko: #c0392b; --shadow: 0 1px 2px rgba(31,30,29,.06), 0 4px 14px rgba(31,30,29,.06);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #1f1e1d; --card: #2a2927; --ink: #f2efe9; --muted: #a8a29b; --line: #3a3835;
+      --accent-ink: #e8957a; --accent-soft: rgba(217,119,87,.18); --ok: #6fcf8e; --ko: #ff8a80; --shadow: none; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; width: 340px; background: var(--bg); color: var(--ink);
+    font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", sans-serif; }
+  .wrap { padding: 14px; display: grid; gap: 10px; }
+
+  /* header */
+  header { display: flex; align-items: center; gap: 10px; }
+  header img { width: 38px; height: 38px; border-radius: 10px; }
+  .brand { flex: 1; min-width: 0; }
+  .brand h1 { margin: 0; font: 600 17px/1.1 ui-serif, Georgia, "Times New Roman", serif; letter-spacing: -.2px; }
+  .brand p { margin: 2px 0 0; color: var(--muted); font-size: 11.5px; }
+
+  /* language picker */
+  .lang { position: relative; }
+  .lang > button { all: unset; cursor: pointer; display: flex; align-items: center; gap: 4px; padding: 5px 8px;
+    border-radius: 999px; border: 1px solid var(--line); background: var(--card); font-size: 15px; }
+  .lang > button:hover, .lang > button[aria-expanded="true"] { border-color: var(--accent); }
+  .lang .chev { font-size: 9px; color: var(--muted); }
+  .menu { position: absolute; top: calc(100% + 6px); inset-inline-end: 0; z-index: 10; min-width: 170px; padding: 5px;
+    background: var(--card); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 8px 24px rgba(0,0,0,.14);
+    display: none; }
+  .menu.open { display: block; }
+  .menu button { all: unset; cursor: pointer; display: flex; align-items: center; gap: 9px; width: 100%;
+    box-sizing: border-box; padding: 7px 9px; border-radius: 8px; font-size: 13px; }
+  .menu button:hover, .menu button:focus-visible { background: var(--accent-soft); }
+  .menu .flag { font-size: 17px; width: 22px; text-align: center; }
+  .menu .check { margin-inline-start: auto; color: var(--accent-ink); visibility: hidden; }
+  .menu button[aria-checked="true"] .check { visibility: visible; }
+  .menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 2px; }
+
+  /* cards */
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 4px 12px; box-shadow: var(--shadow); }
+  .card h2 { margin: 8px 0 2px; font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .8px; color: var(--muted); }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 0; }
+  .row + .row { border-top: 1px solid var(--line); }
+  .row .txt { min-width: 0; }
+  .row label, .row .lbl { font-weight: 550; }
+  .row small { display: block; color: var(--muted); font-size: 11.5px; margin-top: 2px; }
+  .host { color: var(--accent-ink); }
+
+  /* status */
+  .status { display: flex; align-items: center; gap: 9px; padding: 9px 12px; border-radius: 12px; background: var(--card); border: 1px solid var(--line); }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); flex: none; }
+  .dot.ok { background: var(--ok); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ok) 20%, transparent); }
+  .dot.ko { background: var(--ko); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ko) 20%, transparent); }
+  .status small { display: block; color: var(--muted); font-size: 11.5px; }
+  code { font: 11.5px ui-monospace, SFMono-Regular, Menlo, monospace; background: var(--accent-soft); padding: 1px 5px; border-radius: 5px; }
+
+  /* switch */
+  .switch { position: relative; width: 36px; height: 21px; flex: none; }
+  .switch input { appearance: none; margin: 0; width: 100%; height: 100%; border-radius: 999px; background: var(--line); cursor: pointer; transition: background .15s; }
+  .switch input::after { content: ""; position: absolute; top: 3px; inset-inline-start: 3px; width: 15px; height: 15px; border-radius: 50%;
+    background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.25); transition: transform .15s; }
+  .switch input:checked { background: var(--accent); }
+  .switch input:checked::after { transform: translateX(15px); }
+  [dir="rtl"] .switch input:checked::after { transform: translateX(-15px); }
+  .switch input:disabled { opacity: .45; cursor: default; }
+
+  /* sliders */
+  .slider { padding: 9px 0; }
+  .slider + .row, .row + .slider, .slider + .slider { border-top: 1px solid var(--line); }
+  .slider .head { display: flex; justify-content: space-between; align-items: baseline; }
+  .slider output { color: var(--accent-ink); font-weight: 650; font-variant-numeric: tabular-nums; }
+  input[type=range] { width: 100%; margin: 8px 0 2px; accent-color: var(--accent); }
+  .ends { display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; }
+
+  /* segmented controls */
+  .seg { display: inline-flex; padding: 2px; border-radius: 10px; background: var(--bg); border: 1px solid var(--line); flex: none; }
+  .seg button { all: unset; cursor: pointer; padding: 5px 10px; border-radius: 8px; font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .row.stack { flex-direction: column; align-items: stretch; gap: 7px; }
+  .row.stack .seg { display: flex; }
+  .row.stack .seg button { flex: 1; text-align: center; }
+  .seg b { font-weight: 650; }
+  .seg button[aria-pressed="true"] { background: var(--card); color: var(--ink); font-weight: 600; box-shadow: 0 1px 3px rgba(0,0,0,.12); }
+
+  /* buttons */
+  .grant { all: unset; cursor: pointer; text-align: center; padding: 9px; border-radius: 10px; background: var(--accent); color: #fff; font-weight: 600; }
+  .grant:hover { filter: brightness(1.05); }
+  footer { display: flex; align-items: center; justify-content: space-between; color: var(--muted); font-size: 11.5px; padding: 0 2px; }
+  .ghost { all: unset; cursor: pointer; padding: 5px 9px; border-radius: 8px; color: var(--accent-ink); font-weight: 600; }
+  .ghost:hover { background: var(--accent-soft); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <img src="icons/logo.svg" alt="">
+    <div class="brand">
+      <h1>Claude TL;DR</h1>
+      <p data-i18n="tagline"></p>
+    </div>
+    <div class="lang">
+      <button id="langBtn" aria-haspopup="menu" aria-expanded="false"><span id="langFlag">🌐</span><span class="chev">▼</span></button>
+      <div class="menu" id="langMenu" role="menu"></div>
+    </div>
+  </header>
+
+  <div class="status" id="status"><span class="dot" id="dot"></span><div><span id="statusText" data-i18n="status_checking"></span><small id="statusHelp"></small></div></div>
+  <button class="grant" id="grant" hidden data-i18n="grant"></button>
+
+  <section class="card">
+    <div class="row"><label for="enabled" data-i18n="enabled"></label><span class="switch"><input type="checkbox" id="enabled"></span></div>
+    <div class="row"><label for="site" id="siteLabel"></label><span class="switch"><input type="checkbox" id="site"></span></div>
+  </section>
+
+  <section class="card">
+    <h2 data-i18n="sec_detection"></h2>
+    <div class="slider">
+      <div class="head"><span class="lbl" data-i18n="threshold"></span><output id="thresholdOut"></output></div>
+      <input type="range" id="sensitivity" min="1" max="10" step="1">
+      <div class="ends"><span data-i18n="threshold_less"></span><span data-i18n="threshold_more"></span></div>
+    </div>
+    <div class="slider">
+      <div class="head"><span class="lbl" data-i18n="min_chars"></span><output id="minCharsOut"></output></div>
+      <input type="range" id="minChars" min="100" max="1500" step="50">
+    </div>
+    <div class="row"><div class="txt"><label for="verifyDoubtful" data-i18n="verify"></label><small data-i18n="verify_help"></small></div><span class="switch"><input type="checkbox" id="verifyDoubtful"></span></div>
+    <div class="row"><div class="txt"><label for="showButton" data-i18n="button"></label><small data-i18n="button_help"></small></div><span class="switch"><input type="checkbox" id="showButton"></span></div>
+  </section>
+
+  <section class="card">
+    <h2 data-i18n="sec_summary"></h2>
+    <div class="row stack"><span class="lbl" data-i18n="model"></span>
+      <div class="seg" id="model"><button data-v="haiku"><b>Haiku</b> · <span data-i18n="model_haiku"></span></button><button data-v="sonnet"><b>Sonnet</b> · <span data-i18n="model_sonnet"></span></button></div></div>
+    <div class="row stack"><span class="lbl" data-i18n="summary_lang"></span>
+      <div class="seg" id="summaryLang"><button data-v="source" data-i18n="summary_lang_source"></button><button data-v="ui" data-i18n="summary_lang_ui"></button></div></div>
+  </section>
+
+  <footer><span id="cache"></span><button class="ghost" id="clear" data-i18n="clear"></button></footer>
+</div>
+<script src="i18n.js"></script>
+<script src="popup.js"></script>
+</body>
+</html>

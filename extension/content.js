@@ -1,0 +1,470 @@
+// Content script: spots AI-style walls of text visible on screen and shows a TL;DR above them.
+(() => {
+  if (window.__claudeTldrLoaded) return;
+  window.__claudeTldrLoaded = true;
+
+  const api = globalThis.browser ?? globalThis.chrome;
+  const I18N = globalThis.TLDR_I18N;
+  const L = (key, vars) => I18N.t(I18N.resolveLang(settings?.lang), key, vars);
+  const isRtl = () => !!I18N.langInfo(I18N.resolveLang(settings?.lang)).rtl;
+  const BOX_ATTR = 'data-claude-tldr-box';
+  const CONTAINER_SELECTOR = 'div, article, section, td, blockquote, span, p';
+  const SKIP_SELECTOR = `[${BOX_ATTR}], script, style, noscript, nav, header, footer, [contenteditable="true"], textarea, input, code, pre, svg, [role="code"], [role="tooltip"]`;
+  const EMOJI_RE = /[✅❌⚠️🚀📌💡🔍🎯👉✨📝🔧🛠️📊🧪🔥⭐️➡️🔴🟢🟡🟠✔️❗️🧠📎🗂️]/gu;
+  const EMOJI_ONE_RE = new RegExp(EMOJI_RE.source, 'u'); // no /g: stateless .test()
+  // Explicit mention of an AI, in 6 languages ("d'après claude", "según ChatGPT", "根据 Claude"...)
+  const AI_NAME = '(claude|chatgpt|chat gpt|gpt-?\\d\\w*|copilot|gemini|mistral|llama|l\'ia|the ai|an ai|ia|ai|llm)';
+  const AI_CUE_RE = new RegExp(
+    `(?<![a-zA-Zà-ÿ])(d'après|selon|via|demandé à|réponse de|from|according to|asked|per|generated (with|by)|según|preguntado a|根据|按照|问了|के अनुसार|से पूछा|حسب|وفقا ل|سألت)\\s*${AI_NAME}(?![a-zA-Zà-ÿ])` +
+    `|(?<![a-zA-Zà-ÿ])${AI_NAME}\\s*(says|dit|propose|suggests|répond|dice|说|认为|कहता|के अनुसार|ने कहा|يقول)|🤖|generated with \\[?claude|co-authored-by: claude`, 'iu');
+  const AI_NAME_RE = /\b(claude|chatgpt|copilot|gemini)\b/i;
+  // Typical AI phrasing (structure, hedging, self-justification), 6 languages
+  const PHRASES = [
+    // fr
+    'en résumé', 'pour résumer', 'en conclusion', 'points clés', 'prochaines étapes', 'il est important de noter',
+    'cause racine', 'voici ', "n'hésite pas", "n'hésitez pas", 'recommandation', 'en bref', 'ce qui signifie',
+    'analyse détaillée', 'contexte :', 'solution proposée', 'impact :', 'probablement', 'très probablement',
+    "j'en déduis", "je n'ai pas", 'ma supposition', 'à vérifier', 'il vaut la peine', 'le correctif', 'la correction est',
+    'presque certainement', 'apparemment', 'cf. ', 'ex. ', 'à noter', 'concrètement', 'autrement dit', 'en pratique',
+    'pour être clair', 'il faut noter', 'deux options', 'option a', 'option b',
+    // en
+    'in summary', 'to summarize', 'key points', 'next steps', "it's worth", 'root cause', "here's ",
+    'let me know if', 'recommendation', 'in short', 'overall,', 'tl;dr', 'proposed solution', 'impact:',
+    'i inferred', 'inferred', 'my guess is', 'almost certainly', 'apparently', 'the fix is', 'likely', 'probably',
+    "i didn't", 'i have not', "i haven't", 'worth checking', 'before asking', 'this means', 'in other words',
+    'e.g.', 'i.e.', 'note that', 'in practice', 'that said', 'to be clear', 'happy to', 'feel free to',
+    // es
+    'en resumen', 'próximos pasos', 'cabe destacar', 'es importante tener en cuenta', 'puntos clave', 'causa raíz',
+    'en conclusión', 'aquí tienes', 'no dudes en', 'probablemente', 'recomendación', 'en otras palabras', 'por ejemplo',
+    // zh
+    '总结', '总之', '综上所述', '关键点', '下一步', '值得注意的是', '根本原因', '建议', '以下是', '首先', '其次', '最后', '换句话说',
+    // hi
+    'सारांश', 'निष्कर्ष', 'मुख्य बिंदु', 'अगले कदम', 'ध्यान देने योग्य', 'मूल कारण', 'सुझाव', 'संक्षेप में', 'दूसरे शब्दों में',
+    // ar
+    'باختصار', 'الخلاصة', 'النقاط الرئيسية', 'الخطوات التالية', 'تجدر الإشارة', 'السبب الجذري', 'توصية', 'إليك', 'لا تتردد',
+    'في الختام', 'بعبارة أخرى',
+  ];
+  const TICKET_RE = /\b[A-Z][A-Z0-9]{1,9}-\d{2,6}\b/g;           // PROJ-123, ABC2-24411
+  const HASH_RE = /\b[0-9a-f]{7,40}\b/g;                          // commits, digests
+  const PATH_RE = /(?:^|\s)[\w.-]+\/[\w./-]+\.\w{1,5}\b/g;        // src/lib/foo.ts
+  // "Label : texte" / "1 : Option B" / "Cause : ..." (y compris deux-points pleine chasse chinois)
+  const LABEL_LINE_RE = /^[^\s:：].{0,45}?\s?[:：]\s+\S/;
+
+  let settings = null;
+  const processed = new WeakMap(); // element -> signature of the processed text
+  const dismissed = new Set(); // signatures dismissed by hand (this session)
+
+  // ---------------- settings ----------------
+  async function loadSettings() {
+    const res = await api.runtime.sendMessage({ type: 'settings' });
+    settings = res?.ok ? res.data : null;
+  }
+  api.storage.onChanged.addListener(() => loadSettings().then(scheduleScan));
+
+  const activeHere = () =>
+    settings?.enabled && !settings.disabledHosts.includes(location.hostname);
+
+  // ---------------- detection ----------------
+  const signature = (text) => `${text.length}:${text.slice(0, 120)}:${text.slice(-60)}`;
+
+  const count = (text, re) => (text.match(re) || []).length;
+
+  // "AI wall of text" fingerprint: shape matters more than size. Every signal is capped,
+  // no single clue (except an explicit AI mention) is enough on its own.
+  function aiScore(el, text) {
+    const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+    const lower = text.toLowerCase();
+    const s = {};
+
+    // mention explicite d'une IA
+    s.mention = AI_CUE_RE.test(text) ? 4 : AI_NAME_RE.test(text.slice(0, 200)) ? 2 : 0;
+
+    // structure : listes, titres, lignes "Label : ...", mise en forme
+    const bullets = Math.max(lines.filter((l) => /^([-*•▪◦–]|\d+[.)]|\d+\s?[:：])\s*/.test(l)).length, el.querySelectorAll('li').length);
+    s.bullets = bullets >= 8 ? 3 : bullets >= 3 ? 2 : 0;
+    const headings = el.querySelectorAll('h1,h2,h3,h4,h5,h6').length +
+      lines.filter((l) => /^#{1,4}\s/.test(l) || (l.length < 60 && /[:：]$/.test(l))).length;
+    s.headings = headings >= 2 ? 2 : 0;
+    const labels = lines.filter((l) => LABEL_LINE_RE.test(l)).length + [...el.querySelectorAll('li')].filter((li) => LABEL_LINE_RE.test(li.innerText.trim())).length;
+    s.labels = labels >= 5 ? 2 : labels >= 3 ? 1 : 0;
+    const bolds = el.querySelectorAll('strong, b, em, i, [style*="bold"], [style*="italic"], [style*="font-weight"]').length;
+    s.bold = bolds >= 3 ? 2 : bolds >= 1 ? 1 : 0;
+    s.md = count(text, /\*\*[^*\n]+\*\*/g) >= 2 || count(text, /`[^`\n]+`/g) >= 3 || /```|^#{2,4}\s|- \[[ x]\]/m.test(text) ? 2 : 0;
+
+    // machine typography: « », “ ”, …, —, →, series of parentheses
+    const guillemets = count(text, /«/g);
+    s.quotes = guillemets >= 3 ? 4 : guillemets >= 1 ? 3 : 0;
+    s.curly = count(text, /[“”’]/g) >= 3 ? 1 : 0;
+    s.ellipsis = text.includes('…') ? 1 : 0;
+    s.dashes = count(text, /—/g) >= 2 ? 1 : 0;
+    s.arrows = count(text, /[→⇒➜←]/g) >= 2 ? 1 : 0;
+    const parens = count(text, /\(/g);
+    s.parens = parens >= 8 ? 2 : parens >= 4 ? 1 : 0;
+    // every sentence neatly punctuated: rare in hand-typed chat
+    const longLines = lines.filter((l) => l.length > 25);
+    const clean = longLines.filter((l) => /[.!?:;)»。！？؟।]$/.test(l)).length;
+    s.punctuation = longLines.length >= 5 && clean / longLines.length >= 0.9 ? 1 : 0;
+
+    // contenu technique dense
+    const inline = [...el.querySelectorAll('code')].filter((c) => !c.closest('pre')).length;
+    s.inlineCode = inline >= 8 ? 3 : inline >= 3 ? 2 : 0;
+    s.codeBlock = el.querySelector('pre, [role="code"]') ? 1 : 0;
+    const refs = count(text, TICKET_RE) + count(text, HASH_RE) + count(text, PATH_RE);
+    s.refs = refs >= 5 ? 2 : refs >= 2 ? 1 : 0;
+
+    // emojis en texte + emojis rendus en <img> (Google Chat, Slack, Jira)
+    const emojiImgs = [...el.querySelectorAll('img[data-emoji], img[alt]')].filter((i) => EMOJI_ONE_RE.test(i.alt || i.dataset.emoji || '')).length;
+    s.emojis = count(text, EMOJI_RE) + emojiImgs >= 2 ? 2 : 0;
+
+    // vocabulaire
+    s.phrases = Math.min(PHRASES.filter((p) => lower.includes(p)).length, 4);
+
+    // size: absolute, and above all relative to the other messages in the thread
+    s.length = text.length >= 4000 ? 3 : text.length >= 2500 ? 2 : text.length >= 1200 ? 1 : 0;
+    const median = peerMedian(el);
+    const ratio = median ? text.length / median : 0;
+    s.outlier = ratio >= 8 && text.length >= 1500 ? 4 : ratio >= 4 ? 2 : 0;
+
+    const total = Object.values(s).reduce((a, b) => a + b, 0);
+    if (debug) console.debug('[claude-tldr]', total, s, el, text.slice(0, 80));
+    return total;
+  }
+
+  // Median length of "peer" messages: same CSS class (e.g. all Google Chat messages),
+  // otherwise same-structure siblings up to 4 levels up (thread rows, Jira comments).
+  function peerMedian(el) {
+    const median = (nodes) => {
+      const lens = [...nodes].slice(0, 300).map((n) => n.textContent.trim().length).filter((l) => l > 0).sort((a, b) => a - b);
+      return lens.length >= 3 ? lens[Math.floor(lens.length / 2)] : 0;
+    };
+    const cls = [...el.classList].find((c) => !c.startsWith('claude-'));
+    if (cls) {
+      const m = median(document.getElementsByClassName(cls));
+      if (m) return m;
+    }
+    let node = el;
+    for (let depth = 0; depth < 4 && node.parentElement; depth++, node = node.parentElement) {
+      const sib = [...node.parentElement.children].filter((c) => c.tagName === node.tagName && c.className === node.className);
+      const m = median(sib);
+      if (m) return m;
+    }
+    return 0;
+  }
+
+  // Debug: in the page console, `localStorage.claudeTldrDebug = 1` then reload.
+  let debug = false;
+  try { debug = !!localStorage.getItem('claudeTldrDebug'); } catch {}
+
+  // "Message" block: long enough, not a list of messages.
+  function isCandidate(el, minLen) {
+    if (el.closest(SKIP_SELECTOR)) return false;
+    const len = el.textContent.length;
+    if (len < minLen) return false;
+    // (choosing between a block and its children happens in findCandidates, not here:
+    //  a <ul> holding 90% of the message must not make the message disappear)
+    // UI controls (excluding @mentions, links and emojis, which live in the text)
+    const CONTROLS = 'button, [role="button"]:not(a), time, img:not([data-emoji]):not([alt^="@"])';
+    if (el.querySelectorAll(CONTROLS).length > 4) return false; // a thread, not a message
+    // list of messages: several children with text AND controls (avatar, timestamp, reactions)
+    const wrappers = [...el.children].filter((c) => c.textContent.length >= 80 && c.querySelector(CONTROLS));
+    if (wrappers.length >= 2) return false;
+    if (el.querySelector('[contenteditable="true"], textarea, input')) return false;
+    return true;
+  }
+
+  function findCandidates(root, minLen) {
+    const found = [];
+    const els = root.matches?.(CONTAINER_SELECTOR) ? [root, ...root.querySelectorAll(CONTAINER_SELECTOR)] : root.querySelectorAll(CONTAINER_SELECTOR);
+    for (const el of els) if (isCandidate(el, minLen)) found.push(el);
+    const len = new Map(found.map((e) => [e, e.textContent.length]));
+    return found.filter((el) => {
+      // a descendant holds most of the text: it is the real block
+      if (found.some((o) => o !== el && el.contains(o) && len.get(o) >= 0.6 * len.get(el))) return false;
+      // just a piece (code block, quote...) of a bigger block
+      if (found.some((a) => a !== el && a.contains(el) && len.get(el) < 0.6 * len.get(a))) return false;
+      return true;
+    });
+  }
+
+  // ---------------- visibility ----------------
+  const io = new IntersectionObserver(
+    (entries) => {
+      for (const e of entries) {
+        if (!e.isIntersecting) continue;
+        io.unobserve(e.target);
+        handleVisible(e.target);
+      }
+    },
+    { rootMargin: '200px 0px' },
+  );
+
+
+  const waiting = new WeakSet();
+
+  async function handleVisible(el) {
+    if (!el.isConnected || !activeHere() || waiting.has(el)) return;
+    waiting.add(el);
+    try { await processBlock(el); } finally { waiting.delete(el); }
+  }
+
+  async function processBlock(el) {
+    // wait for the text to settle (message being streamed / edited)
+    let text = el.innerText.trim();
+    for (;;) {
+      await new Promise((r) => setTimeout(r, 1200));
+      if (!el.isConnected) return;
+      const now = el.innerText.trim();
+      if (now === text) break;
+      text = now;
+    }
+    const sig = signature(text);
+    if (processed.get(el) === sig || dismissed.has(sig)) return;
+    processed.set(el, sig);
+    if (text.length < settings.minChars) return;
+    const score = aiScore(el, text);
+    if (score >= settings.threshold) return runSummary(el, text, sig, true);
+    // Grey zone: Claude decides itself (AI wall of text or not) and summarizes in the same call.
+    if (settings.verifyDoubtful && score >= Math.max(2, settings.threshold - 3) && text.length >= 300) {
+      const res = await send({ type: 'summarize', text, mode: 'verify' }, 120_000);
+      if (!res?.ok || res.data.notAi || !el.isConnected || dismissed.has(sig)) return;
+      attachBox(el, sig, true, () => runSummary(el, text, sig, true)).render(res.data.summary, res.data.cached);
+    }
+  }
+
+  // Message to the background with a time limit: a lost response no longer blocks the box.
+  function send(msg, ms) {
+    const timeout = new Promise((r) => setTimeout(() => r({ ok: false, error: L('err_timeout') }), ms));
+    const call = Promise.resolve(api.runtime.sendMessage(msg)).catch((e) => ({ ok: false, error: String(e?.message || e) }));
+    return Promise.race([call, timeout]);
+  }
+
+  async function runSummary(el, text, sig, autoFold) {
+    const retry = () => { dismissed.delete(sig); runSummary(el, el.innerText.trim() || text, sig, autoFold); };
+    const box = attachBox(el, sig, autoFold, retry);
+    // 1) instant local cache, 2) otherwise call Claude (the host also has a disk cache)
+    const peek = await send({ type: 'peekCache', text }, 5000);
+    if (peek?.ok && peek.data) return box.render(peek.data.summary, true);
+    box.loading();
+    const res = await send({ type: 'summarize', text }, 120_000);
+    if (res?.ok) box.render(res.data.summary, res.data.cached);
+    else box.error(res?.error || 'erreur inconnue');
+  }
+
+  // ---------------- clicks: caught at window level, before the site's handlers ----------------
+  // Google Chat / Jira capture clicks on message rows: without this our buttons don't respond.
+  const actions = new WeakMap(); // button (inside a shadow root) -> function
+  const ourHosts = new WeakSet(); // shadow hosts of our boxes / pill
+  for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'dblclick']) {
+    window.addEventListener(type, (e) => {
+      const path = e.composedPath();
+      if (!path.some((n) => ourHosts.has(n))) return;
+      e.stopImmediatePropagation();
+      if (type !== 'click') return;
+      e.preventDefault();
+      const btn = path.find((n) => actions.has(n));
+      if (btn) actions.get(btn)();
+    }, true);
+  }
+
+  // ---------------- UI ----------------
+  // inline logo (data URI): no web-accessible resource that sites could detect
+  const LOGO = 'data:image/svg+xml,' + encodeURIComponent("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 128 128\" width=\"128\" height=\"128\"><rect x=\"4\" y=\"4\" width=\"120\" height=\"120\" rx=\"30\" fill=\"#d97757\"/><g transform=\"rotate(-8 50 56)\"><rect x=\"20\" y=\"12\" width=\"60\" height=\"86\" rx=\"9\" fill=\"#faf9f5\"/><g stroke=\"#d97757\" stroke-width=\"5\" stroke-linecap=\"round\" opacity=\".55\"><line x1=\"31\" y1=\"27\" x2=\"69\" y2=\"27\"/><line x1=\"31\" y1=\"38\" x2=\"64\" y2=\"38\"/><line x1=\"31\" y1=\"49\" x2=\"69\" y2=\"49\"/><line x1=\"31\" y1=\"60\" x2=\"58\" y2=\"60\"/><line x1=\"31\" y1=\"71\" x2=\"67\" y2=\"71\"/><line x1=\"31\" y1=\"82\" x2=\"52\" y2=\"82\"/></g></g><circle cx=\"86\" cy=\"86\" r=\"30\" fill=\"#f4dccb\" stroke=\"#faf9f5\" stroke-width=\"5\"/><path d=\"M70 80 q6 5 12 0\" fill=\"none\" stroke=\"#5a2e1f\" stroke-width=\"4\" stroke-linecap=\"round\"/><path d=\"M90 80 q6 5 12 0\" fill=\"none\" stroke=\"#5a2e1f\" stroke-width=\"4\" stroke-linecap=\"round\"/><path d=\"M74 98 q4 -4 8 0 t8 0 t8 0\" fill=\"none\" stroke=\"#5a2e1f\" stroke-width=\"4\" stroke-linecap=\"round\"/><path d=\"M108 64 q5 8 0 11 q-5 -3 0 -11z\" fill=\"#8fc1e3\"/><g transform=\"translate(103 24)\" stroke=\"#faf9f5\" stroke-width=\"5\" stroke-linecap=\"round\"><line x1=\"0\" y1=\"-12\" x2=\"0\" y2=\"12\"/><line x1=\"-12\" y1=\"0\" x2=\"12\" y2=\"0\"/><line x1=\"-8.5\" y1=\"-8.5\" x2=\"8.5\" y2=\"8.5\"/><line x1=\"-8.5\" y1=\"8.5\" x2=\"8.5\" y2=\"-8.5\"/></g></svg>");
+  const CSS = `
+    :host { all: initial; display: block; margin: 6px 0 8px; }
+    .box { font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; border-left: 3px solid #d97757;
+      background: rgba(217,119,87,.08); color: inherit; padding: 8px 10px; border-radius: 6px; cursor: default; }
+    .head { display: flex; align-items: center; gap: 8px; font-weight: 600; color: #c2603f; }
+    .tag { font-weight: 400; font-size: 11px; opacity: .6; }
+    .logo { width: 16px; height: 16px; border-radius: 4px; flex: none; }
+    .sp { flex: 1; }
+    button { all: unset; cursor: pointer; font-size: 11px; opacity: .75; padding: 2px 6px; border-radius: 4px; }
+    button:hover { opacity: 1; background: rgba(217,119,87,.15); }
+    ul { margin: 6px 0 0; padding-left: 18px; } li { margin: 2px 0; }
+    .muted { opacity: .7; font-style: italic; margin-top: 4px; }
+    .err { color: #c0392b; margin-top: 4px; white-space: pre-wrap; }
+    .retry { color: #c2603f; font-weight: 600; margin-top: 4px; display: inline-block; }
+    @media (prefers-color-scheme: dark) { .box { background: rgba(217,119,87,.14); } .head, .retry { color: #e8957a; } .err { color: #ff8a80; } }
+  `;
+
+  function attachBox(el, sig, autoFold = true, retry = null) {
+    el.previousElementSibling?.hasAttribute?.(BOX_ATTR) && el.previousElementSibling.remove();
+    const host = document.createElement('div');
+    host.setAttribute(BOX_ATTR, '');
+    ourHosts.add(host);
+    const shadow = host.attachShadow({ mode: 'open' });
+    shadow.innerHTML = `<style>${CSS}</style><div class="box"><div class="head"><img class="logo" src="${LOGO}" alt="">TL;DR <span class="tag"></span><span class="sp"></span>
+      <button class="fold"></button><button class="close">✕</button></div><div class="body" dir="auto"></div></div>`;
+    shadow.querySelector('.close').title = L('box_close');
+    shadow.querySelector('.box').style.color = getComputedStyle(el).color;
+    if (isRtl()) shadow.querySelector('.head').dir = 'rtl';
+    const body = shadow.querySelector('.body');
+    const tag = shadow.querySelector('.tag');
+    const fold = shadow.querySelector('.fold');
+
+    let folded = false;
+    const setFolded = (v) => {
+      folded = v;
+      el.style.display = folded ? 'none' : '';
+      fold.textContent = folded ? L('box_unfold') : L('box_fold');
+    };
+    actions.set(fold, () => setFolded(!folded));
+    actions.set(shadow.querySelector('.close'), () => {
+      dismissed.add(sig);
+      setFolded(false);
+      host.remove();
+    });
+
+    el.parentNode.insertBefore(host, el);
+    if (autoFold) setFolded(true); // wall of text folded by default, the TL;DR takes its place
+    return {
+      loading() { const d = document.createElement('div'); d.className = 'muted'; d.textContent = L('box_loading'); body.replaceChildren(d); },
+      render(summary, cached) {
+        tag.textContent = cached ? `· ${L('box_cached')}` : '';
+        body.replaceChildren(renderSummary(summary));
+      },
+      error(msg) {
+        setFolded(false); // no summary: give the text back
+        const d = document.createElement('div'); d.className = 'err'; d.textContent = msg;
+        body.replaceChildren(d);
+        if (retry) {
+          const b = document.createElement('button'); b.className = 'retry'; b.textContent = L('box_retry');
+          actions.set(b, retry);
+          body.append(b);
+        }
+      },
+    };
+  }
+
+  function renderSummary(summary) {
+    const ul = document.createElement('ul');
+    const lines = summary.split('\n').map((l) => l.trim()).filter(Boolean);
+    for (const line of lines) {
+      const li = document.createElement('li');
+      li.textContent = line.replace(/^([-*•]|\d+[.)])\s*/, '').replace(/\*\*/g, '');
+      ul.append(li);
+    }
+    return ul;
+  }
+
+  // ---------------- on-demand TL;DR button (option) ----------------
+  // A single floating pill follows the hovered message: nothing is injected into each message.
+  const BUTTON_MIN = 80; // below this, a TL;DR makes no sense
+  const buttonable = new WeakSet();
+  let pill = null, pillBtn = null, pillTarget = null, hideTimer = null;
+
+  const PILL_CSS = `
+    :host { all: initial; position: fixed; z-index: 2147483647; top: 0; left: 0; display: none; }
+    button { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+      font: 600 12px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; letter-spacing: .2px;
+      padding: 6px 11px 6px 9px; border-radius: 999px; color: #c96442; background: #faf9f5;
+      border: 1px solid rgba(217,119,87,.45); box-shadow: 0 1px 3px rgba(0,0,0,.12), 0 4px 12px rgba(217,119,87,.15);
+      opacity: 0; transform: translateY(2px); transition: opacity .15s, transform .15s, background .15s, color .15s; }
+    :host(.on) button { opacity: 1; transform: none; }
+    button:hover { background: #d97757; color: #fff; border-color: #d97757; }
+    .logo { width: 16px; height: 16px; border-radius: 4px; }
+    @media (prefers-color-scheme: dark) { button { background: #262624; color: #e8957a; border-color: rgba(217,119,87,.5); } }
+  `;
+
+  function ensurePill() {
+    if (pill) return;
+    pill = document.createElement('div');
+    pill.setAttribute(BOX_ATTR, '');
+    ourHosts.add(pill);
+    const shadow = pill.attachShadow({ mode: 'open' });
+    shadow.innerHTML = `<style>${PILL_CSS}</style><button><img class="logo" src="${LOGO}" alt="">TL;DR</button>`;
+    pillBtn = shadow.querySelector('button');
+    pillBtn.title = L('pill_title');
+    actions.set(pillBtn, () => {
+      const el = pillTarget;
+      hidePill();
+      if (!el?.isConnected) return;
+      const text = el.innerText.trim();
+      const sig = signature(text);
+      processed.set(el, sig);
+      dismissed.delete(sig);
+      runSummary(el, text, sig, true);
+    });
+    pill.addEventListener('mouseenter', () => clearTimeout(hideTimer));
+    pill.addEventListener('mouseleave', () => scheduleHide());
+    document.documentElement.append(pill);
+  }
+
+  function showPill(el) {
+    ensurePill();
+    clearTimeout(hideTimer);
+    pillTarget = el;
+    const r = el.getBoundingClientRect();
+    pill.style.display = 'block';
+    const w = pillBtn.offsetWidth || 70;
+    const h = pillBtn.offsetHeight || 26;
+    pill.style.top = `${Math.max(4, r.top - h + 2)}px`; // just above the top-right corner, without covering the text
+    pill.style.left = `${Math.min(Math.max(4, r.right - w), innerWidth - w - 8)}px`;
+    requestAnimationFrame(() => pill.classList.add('on'));
+  }
+
+  function hidePill() {
+    if (!pill) return;
+    pill.classList.remove('on');
+    pill.style.display = 'none';
+    pillTarget = null;
+  }
+  const scheduleHide = () => { clearTimeout(hideTimer); hideTimer = setTimeout(hidePill, 250); };
+
+  document.addEventListener('mouseover', (e) => {
+    if (!settings?.showButton || !activeHere()) return;
+    const path = e.composedPath();
+    if (pill && path.includes(pill)) return;
+    const el = path.find((n) => n instanceof Element && buttonable.has(n));
+    const hasBox = el?.previousElementSibling?.hasAttribute?.(BOX_ATTR);
+    if (!el || hasBox) return scheduleHide();
+    if (el !== pillTarget || pill?.style.display === 'none') showPill(el);
+    else clearTimeout(hideTimer);
+  }, { passive: true });
+  window.addEventListener('scroll', () => pillTarget && hidePill(), { passive: true, capture: true });
+
+  // ---------------- reactive scan ----------------
+  let pendingRoots = new Set([document.body]);
+  let scanTimer = null;
+
+  function scheduleScan(root) {
+    pendingRoots.add(root || document.body);
+    clearTimeout(scanTimer);
+    scanTimer = setTimeout(scan, 300);
+  }
+
+  function scan() {
+    if (!settings || !activeHere()) { pendingRoots.clear(); return; }
+    const roots = [...pendingRoots].filter((r) => r.isConnected);
+    pendingRoots = new Set();
+    const minLen = settings.showButton ? Math.min(BUTTON_MIN, settings.minChars) : settings.minChars;
+    // go up a little: a mutation inside a message must re-evaluate the whole message
+    const expanded = new Set(roots.map((r) => (r === document.body ? r : r.parentElement?.parentElement || r)));
+    for (const root of expanded) {
+      for (const el of findCandidates(root, minLen)) {
+        buttonable.add(el);
+        if (el.textContent.length < settings.minChars) continue;
+        if (processed.get(el) === signature(el.innerText.trim())) continue;
+        io.observe(el);
+      }
+    }
+  }
+
+  new MutationObserver((muts) => {
+    for (const m of muts) {
+      const t = m.target.nodeType === 1 ? m.target : m.target.parentElement;
+      if (!t || t.closest(`[${BOX_ATTR}]`) || ourHosts.has(t)) continue;
+      scheduleScan(t);
+    }
+  }).observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+
+  // ---------------- manual selection (context menu) ----------------
+  api.runtime.onMessage.addListener((msg) => {
+    if (msg.type !== 'tldrSelection') return;
+    const sel = window.getSelection();
+    const anchor = sel?.rangeCount ? sel.getRangeAt(0).commonAncestorContainer : document.body;
+    const el = anchor.nodeType === 1 ? anchor : anchor.parentElement;
+    runSummary(el, msg.text, `sel:${msg.text.length}:${msg.text.slice(0, 40)}`, false);
+  });
+
+  loadSettings().then(() => scheduleScan());
+})();
