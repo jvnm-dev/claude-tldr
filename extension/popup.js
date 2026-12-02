@@ -170,7 +170,13 @@ function showStatus(res) {
   if (!res?.ok) {
     dot.className = 'dot ko';
     text.textContent = t(lang, 'status_host_missing');
-    withCmd('status_host_missing_help', './install.sh');
+    withCmd('status_host_missing_help', './install.sh --check');
+    if (res?.error) {
+      const err = document.createElement('span');
+      err.className = 'err';
+      err.textContent = res.error;
+      help.append(err);
+    }
     $('cache').textContent = '';
     return;
   }

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Connects the browser extension to Claude Code on this machine (or removes the link).
 # Usage: ./install.sh              install
+#        ./install.sh --check      find out why the popup says the host is unreachable
 #        ./install.sh --uninstall  uninstall
 set -euo pipefail
 
@@ -14,18 +15,28 @@ fail() { printf '  \033[31m✗\033[0m %s\n' "$*"; exit 1; }
 
 case "$(uname)" in
   Darwin)
-    FF_DIRS=("$HOME/Library/Application Support/Mozilla/NativeMessagingHosts")
+    FF_DIRS=("$HOME/Library/Application Support/Mozilla/NativeMessagingHosts"
+             "$HOME/Library/Application Support/LibreWolf/NativeMessagingHosts"
+             "$HOME/Library/Application Support/zen/NativeMessagingHosts")
     CH_DIRS=("$HOME/Library/Application Support/Google/Chrome/NativeMessagingHosts"
              "$HOME/Library/Application Support/Chromium/NativeMessagingHosts"
              "$HOME/Library/Application Support/BraveSoftware/Brave-Browser/NativeMessagingHosts"
              "$HOME/Library/Application Support/Microsoft Edge/NativeMessagingHosts"
-             "$HOME/Library/Application Support/Arc/User Data/NativeMessagingHosts") ;;
+             "$HOME/Library/Application Support/Arc/User Data/NativeMessagingHosts"
+             "$HOME/Library/Application Support/Google/Chrome Beta/NativeMessagingHosts"
+             "$HOME/Library/Application Support/Google/Chrome Canary/NativeMessagingHosts"
+             "$HOME/Library/Application Support/Vivaldi/NativeMessagingHosts"
+             "$HOME/Library/Application Support/com.operasoftware.Opera/NativeMessagingHosts") ;;
   Linux)
-    FF_DIRS=("$HOME/.mozilla/native-messaging-hosts")
+    FF_DIRS=("$HOME/.mozilla/native-messaging-hosts"
+             "$HOME/.librewolf/native-messaging-hosts"
+             "$HOME/.zen/native-messaging-hosts")
     CH_DIRS=("$HOME/.config/google-chrome/NativeMessagingHosts"
              "$HOME/.config/chromium/NativeMessagingHosts"
              "$HOME/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts"
-             "$HOME/.config/microsoft-edge/NativeMessagingHosts") ;;
+             "$HOME/.config/microsoft-edge/NativeMessagingHosts"
+             "$HOME/.config/vivaldi/NativeMessagingHosts"
+             "$HOME/.config/opera/NativeMessagingHosts") ;;
   *) fail "Unsupported OS (macOS and Linux only)" ;;
 esac
 
@@ -33,6 +44,42 @@ if [[ "${1:-}" == "--uninstall" ]]; then
   for d in "${FF_DIRS[@]}" "${CH_DIRS[@]}"; do rm -f "$d/$NAME.json"; done
   rm -f "$DIR/host/tldr_host.sh"
   ok "Uninstalled. The cache is still in ~/.cache/claude-tldr (delete it if you like)."
+  exit 0
+fi
+
+if [[ "${1:-}" == "--check" ]]; then
+  echo "Claude TL;DR: checking"
+  warn() { printf '  \033[33m!\033[0m %s\n' "$*"; }
+  found=0
+  for d in "${FF_DIRS[@]}" "${CH_DIRS[@]}"; do
+    f="$d/$NAME.json"
+    [[ -f "$f" ]] || continue
+    found=1
+    p="$(sed -n 's/.*"path": *"\(.*\)".*/\1/p' "$f")"
+    if [[ -x "$p" ]]; then ok "$f"; else warn "$f points to $p, which is missing: run ./install.sh again"; fi
+  done
+  (( found )) || warn "No browser registration found: run ./install.sh"
+  case "$DIR" in
+    "$HOME/Documents"*|"$HOME/Desktop"*|"$HOME/Downloads"*)
+      [[ "$(uname)" == Darwin ]] && warn "macOS may stop browsers from running files in $DIR. Move the folder (e.g. ~/claude-tldr) and run ./install.sh again" ;;
+  esac
+  [[ -e /snap/bin/firefox ]] && warn "Snap Firefox detected: it may not be allowed to start local programs. Use the .deb or Mozilla's own build if the popup stays red"
+  if [[ -x "$DIR/host/tldr_host.sh" ]]; then
+    echo "  Talking to the host like a browser would..."
+    "$(command -v node)" -e '
+      const {spawn}=require("child_process");
+      const p=spawn(process.argv[1]); const b=Buffer.from(JSON.stringify({type:"status"})); const h=Buffer.alloc(4); h.writeUInt32LE(b.length);
+      p.stdin.write(Buffer.concat([h,b])); let o=Buffer.alloc(0), e="";
+      const done=(m,c)=>{console.log(m); p.kill(); process.exit(c);};
+      setTimeout(()=>done("  host did not answer within 20 s"+(e?": "+e.trim():""),1),20000);
+      p.stderr.on("data",d=>e+=d);
+      p.stdout.on("data",d=>{o=Buffer.concat([o,d]); if(o.length>=4&&o.length>=4+o.readUInt32LE(0)){const r=JSON.parse(o.subarray(4,4+o.readUInt32LE(0)));
+        done(r.ok ? "  host OK, Claude "+(r.loggedIn?"signed in":"NOT signed in: run claude auth login") : "  host error: "+r.error, r.ok&&r.loggedIn?0:1);}});
+      p.on("exit",c=>done("  host exited (code "+c+")"+(e?": "+e.trim():""),1));
+    ' "$DIR/host/tldr_host.sh" && ok "Host works. If the popup is still red, reload the extension, then send the error shown in the popup"
+  else
+    warn "host/tldr_host.sh is missing: run ./install.sh"
+  fi
   exit 0
 fi
 
@@ -79,10 +126,13 @@ write_manifest() { # $1 = file, $2 = allowed_* line
 EOF
 }
 
-for d in "${FF_DIRS[@]}"; do
+for i in "${!FF_DIRS[@]}"; do
+  d="${FF_DIRS[$i]}"
+  (( i == 0 )) || [[ -d "$(dirname "$d")" ]] || continue # Firefox always, forks only if installed
   write_manifest "$d/$NAME.json" "\"allowed_extensions\": [\"$FIREFOX_ID\"]"
+  label="$(basename "$(dirname "$d")")"; [[ "$label" == "Mozilla" || "$label" == ".mozilla" ]] && label="Firefox"
+  ok "$label"
 done
-ok "Firefox"
 
 for d in "${CH_DIRS[@]}"; do
   [[ -d "$(dirname "$d")" ]] || continue # browser not installed

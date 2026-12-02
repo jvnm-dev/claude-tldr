@@ -28,7 +28,7 @@ The icon says "Connected to Claude"? Go read Jira in peace.
 ## Yes, but
 
 - **Does it cost anything?** Your Claude quota. Haiku by default, it barely nibbles.
-- **It doesn't work?** Open the popup, it tells you why. Otherwise, `~/.cache/claude-tldr/host.log`.
+- **It doesn't work?** Run `./install.sh --check`, it tells you why. Otherwise, `~/.cache/claude-tldr/host.log`.
 - **Uninstall?** `./install.sh --uninstall`. No hard feelings.
 
 <sub>Yes, we used Claude to build a tool that summarizes what Claude writes. We are aware.</sub>
