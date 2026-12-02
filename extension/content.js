@@ -194,12 +194,16 @@
   // UI controls (excluding @mentions, links and emojis, which live in the text).
   // Pictures of the message and the buttons around them (Jira media cards) are content, not controls.
   const CONTROLS = 'button, [role="button"]:not(a), time, img:not([data-emoji]):not([alt^="@"])';
+  // Also part of the text, not of the app: mentions, link icons and emojis inside a sentence or a bullet,
+  // the copy / wrap buttons of a code block, tiny icons.
   const MEDIA = 'figure, [data-testid*="media" i], [class*="media" i], [data-node-type*="media" i]';
+  const IN_TEXT = 'p, li, h1, h2, h3, h4, h5, h6, [class*="code-block" i], [data-testid*="code-block" i]';
+  const isIcon = (img) => { const r = img.getBoundingClientRect(); return r.width > 0 && r.width <= 20 && r.height <= 20; };
   function controls(root) {
+    const inside = (c, sel) => { const m = c.closest(sel); return !!m && root.contains(m); };
     return [...root.querySelectorAll(CONTROLS)].filter((c) => {
-      if (c.tagName === 'IMG' && isContentImg(c)) return false;
-      const m = c.closest(MEDIA);
-      if (m && root.contains(m)) return false;
+      if (c.tagName === 'IMG' && (isContentImg(c) || isIcon(c))) return false;
+      if (inside(c, MEDIA) || inside(c, IN_TEXT)) return false;
       return ![...c.querySelectorAll('img')].some(isContentImg);
     });
   }
