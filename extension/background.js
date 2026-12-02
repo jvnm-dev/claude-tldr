@@ -95,14 +95,38 @@ const outLangOf = (st) => {
 };
 
 const customOf = (st) => String(st.customPrompt || '').trim().slice(0, 1000);
-const keyOf = (st, mode, text) =>
-  sha256(`${PROMPT_VERSION}|${mode}|${st.model}|${outLangOf(st)}|${customOf(st)}|${normalize(text)}`);
+// Pictures of the message: [{ n, data (JPEG base64) }]. Same text + same pictures = same key.
+const imagesOf = (images) => (Array.isArray(images) ? images : [])
+  .filter((i) => Number.isInteger(i?.n) && typeof i.data === 'string' && i.data).slice(0, 6);
+// Must stay identical to imagesKey() in host/tldr_host.js. Text-only keys don't change.
+const imagesKey = (images) => (images.length ? `|img:${images.map((i) => `${i.n}:${i.data}`).join('|')}` : '');
+const keyOf = (st, mode, text, images = []) =>
+  sha256(`${PROMPT_VERSION}|${mode}|${st.model}|${outLangOf(st)}|${customOf(st)}|${normalize(text)}${imagesKey(images)}`);
 
-async function summarize(text, mode = 'summarize') {
+// Picture the page won't let the content script read (another site): downloaded here, shrunk, JPEG base64.
+async function fetchImage(url) {
+  if (!/^https?:/.test(url)) throw new Error('bad image url');
+  const res = await fetch(url, { credentials: 'include' });
+  if (!res.ok) throw new Error(`image ${res.status}`);
+  const bmp = await createImageBitmap(await res.blob());
+  const k = Math.min(1, 1568 / Math.max(bmp.width, bmp.height));
+  const w = Math.round(bmp.width * k), h = Math.round(bmp.height * k);
+  const canvas = new OffscreenCanvas(w, h);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(bmp, 0, 0, w, h);
+  const bytes = new Uint8Array(await (await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.85 })).arrayBuffer());
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+async function summarize(text, mode = 'summarize', images = []) {
   const st = await getSettings();
   const { model } = st;
   const outLang = outLangOf(st);
-  const key = await keyOf(st, mode, text);
+  images = imagesOf(images);
+  const key = await keyOf(st, mode, text, images);
   const cache = await loadCache();
   const hit = cache.get(key);
   if (hit) {
@@ -112,7 +136,7 @@ async function summarize(text, mode = 'summarize') {
   }
   if (inflight.has(key)) return inflight.get(key);
 
-  const p = native({ type: 'summarize', text, model, mode, outLang, custom: customOf(st) })
+  const p = native({ type: 'summarize', text, model, mode, outLang, custom: customOf(st), images })
     .then((res) => {
       cache.set(key, { summary: res.summary, at: Date.now() });
       persistCache();
@@ -127,11 +151,12 @@ async function summarize(text, mode = 'summarize') {
 api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   (async () => {
     switch (msg.type) {
-      case 'summarize': return summarize(msg.text, msg.mode);
+      case 'summarize': return summarize(msg.text, msg.mode, msg.images);
+      case 'fetchImage': return fetchImage(msg.url);
       case 'peekCache': {
         // instant answer when already in the local cache (no host call)
         const st = await getSettings();
-        const key = await keyOf(st, 'summarize', msg.text);
+        const key = await keyOf(st, 'summarize', msg.text, imagesOf(msg.images));
         const hit = (await loadCache()).get(key);
         return hit ? { summary: hit.summary, cached: true, key } : null;
       }

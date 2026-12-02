@@ -8,6 +8,8 @@
   const L = (key, vars) => I18N.t(I18N.resolveLang(settings?.lang), key, vars);
   const isRtl = () => !!I18N.langInfo(I18N.resolveLang(settings?.lang)).rtl;
   const BOX_ATTR = 'data-claude-tldr-box';
+  const MARK_ATTR = 'data-claude-tldr-mark'; // temporary [image N] labels, never seen by the user
+  const MAX_IMAGES = 6;
   const CONTAINER_SELECTOR = 'div, article, section, td, blockquote, span, p';
   const SKIP_SELECTOR = `[${BOX_ATTR}], script, style, noscript, nav, header, footer, [contenteditable="true"], textarea, input, code, pre, svg, [role="code"], [role="tooltip"]`;
   const EMOJI_RE = /[✅❌⚠️🚀📌💡🔍🎯👉✨📝🔧🛠️📊🧪🔥⭐️➡️🔴🟢🟡🟠✔️❗️🧠📎🗂️]/gu;
@@ -175,6 +177,76 @@
   let debug = false;
   try { debug = !!localStorage.getItem('claudeTldrDebug'); } catch {}
 
+  // ---------------- images ----------------
+  // A real picture of the message (screenshot, diagram), not an avatar, an icon or an emoji.
+  function isContentImg(img) {
+    const alt = img.alt || '';
+    if (img.dataset.emoji || alt.startsWith('@') || EMOJI_ONE_RE.test(alt) || img.closest(`[${BOX_ATTR}]`)) return false;
+    const r = img.getBoundingClientRect();
+    // folded message (display: none): fall back on the declared or natural size
+    const w = r.width || Number(img.getAttribute('width')) || img.naturalWidth;
+    const h = r.height || Number(img.getAttribute('height')) || img.naturalHeight;
+    return w >= 64 && h >= 40;
+  }
+  const contentImages = (el) => [...el.querySelectorAll('img')].filter(isContentImg).slice(0, MAX_IMAGES);
+  const srcOf = (img) => img.currentSrc || img.src;
+
+  // UI controls (excluding @mentions, links and emojis, which live in the text).
+  // Pictures of the message and the buttons around them (Jira media cards) are content, not controls.
+  const CONTROLS = 'button, [role="button"]:not(a), time, img:not([data-emoji]):not([alt^="@"])';
+  const MEDIA = 'figure, [data-testid*="media" i], [class*="media" i], [data-node-type*="media" i]';
+  function controls(root) {
+    return [...root.querySelectorAll(CONTROLS)].filter((c) => {
+      if (c.tagName === 'IMG' && isContentImg(c)) return false;
+      const m = c.closest(MEDIA);
+      if (m && root.contains(m)) return false;
+      return ![...c.querySelectorAll('img')].some(isContentImg);
+    });
+  }
+
+  // Text of the block with an [image N] label where each picture sits, so Claude gets them in order.
+  function readBlock(el) {
+    const imgs = contentImages(el);
+    if (!imgs.length) return { text: el.innerText.trim(), imgs };
+    const marks = imgs.map((img, i) => {
+      const s = document.createElement('span');
+      s.setAttribute(MARK_ATTR, '');
+      s.textContent = ` [image ${i + 1}] `;
+      img.before(s);
+      return s;
+    });
+    try { return { text: el.innerText.trim(), imgs }; } finally { marks.forEach((s) => s.remove()); }
+  }
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // Longest side for Claude: bigger costs time and tokens for nothing
+  const fit = (w, h, max = 1568) => { const k = Math.min(1, max / Math.max(w, h)); return [Math.round(w * k), Math.round(h * k)]; };
+
+  // JPEG (base64) of a picture: straight from the page when allowed, otherwise the background downloads it.
+  async function grabImage(img) {
+    try { if (!img.complete || !img.naturalWidth) await Promise.race([img.decode(), sleep(4000)]); } catch {}
+    if (img.naturalWidth) {
+      try {
+        const [w, h] = fit(img.naturalWidth, img.naturalHeight);
+        const c = document.createElement('canvas');
+        c.width = w; c.height = h;
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h);
+        ctx.drawImage(img, 0, 0, w, h);
+        return c.toDataURL('image/jpeg', 0.85).split(',')[1];
+      } catch {} // picture from another site: the canvas is locked
+    }
+    const src = srcOf(img);
+    if (!/^https?:/.test(src)) return null;
+    const res = await send({ type: 'fetchImage', url: src }, 20_000);
+    return res?.ok ? res.data : null;
+  }
+
+  async function grabImages(imgs) {
+    const datas = await Promise.all(imgs.map((img) => grabImage(img).catch(() => null)));
+    return datas.map((data, i) => (data ? { n: i + 1, data } : null)).filter(Boolean);
+  }
+
   // "Message" block: long enough, not a list of messages.
   function isCandidate(el, minLen) {
     if (el.closest(SKIP_SELECTOR)) return false;
@@ -182,11 +254,9 @@
     if (len < minLen) return false;
     // (choosing between a block and its children happens in findCandidates, not here:
     //  a <ul> holding 90% of the message must not make the message disappear)
-    // UI controls (excluding @mentions, links and emojis, which live in the text)
-    const CONTROLS = 'button, [role="button"]:not(a), time, img:not([data-emoji]):not([alt^="@"])';
-    if (el.querySelectorAll(CONTROLS).length > 4) return false; // a thread, not a message
+    if (el.querySelectorAll(CONTROLS).length > 4 && controls(el).length > 4) return false; // a thread, not a message
     // list of messages: several children with text AND controls (avatar, timestamp, reactions)
-    const wrappers = [...el.children].filter((c) => c.textContent.length >= 80 && c.querySelector(CONTROLS));
+    const wrappers = [...el.children].filter((c) => c.textContent.length >= 80 && c.querySelector(CONTROLS) && controls(c).length);
     if (wrappers.length >= 2) return false;
     if (el.querySelector('[contenteditable="true"], textarea, input')) return false;
     return true;
@@ -229,25 +299,27 @@
 
   async function processBlock(el) {
     // wait for the text to settle (message being streamed / edited)
-    let text = el.innerText.trim();
+    let block = readBlock(el);
     for (;;) {
-      await new Promise((r) => setTimeout(r, 1200));
+      await sleep(1200);
       if (!el.isConnected) return;
-      const now = el.innerText.trim();
-      if (now === text) break;
-      text = now;
+      const now = readBlock(el);
+      if (now.text === block.text) break;
+      block = now;
     }
+    const { text } = block;
     const sig = signature(text);
     if (processed.get(el) === sig || dismissed.has(sig)) return;
     processed.set(el, sig);
     if (text.length < settings.minChars) return;
     const score = aiScore(el, text);
-    if (score >= settings.threshold) return runSummary(el, text, sig, true);
+    if (score >= settings.threshold) return runSummary(el, block, sig, true);
     // Grey zone: Claude decides itself (AI wall of text or not) and summarizes in the same call.
     if (settings.verifyDoubtful && score >= Math.max(2, settings.threshold - 3) && text.length >= 300) {
-      const res = await send({ type: 'summarize', text, mode: 'verify' }, 120_000);
+      const images = await grabImages(block.imgs);
+      const res = await send({ type: 'summarize', text, images, mode: 'verify' }, 120_000);
       if (!res?.ok || res.data.notAi || !el.isConnected || dismissed.has(sig)) return;
-      attachBox(el, sig, true, () => runSummary(el, text, sig, true)).render(res.data.summary, res.data.cached);
+      attachBox(el, sig, true, () => runSummary(el, block, sig, true)).render(res.data.summary, block.imgs.map(srcOf));
     }
   }
 
@@ -258,15 +330,23 @@
     return Promise.race([call, timeout]);
   }
 
-  async function runSummary(el, text, sig, autoFold) {
-    const retry = () => { dismissed.delete(sig); runSummary(el, el.innerText.trim() || text, sig, autoFold); };
+  async function runSummary(el, block, sig, autoFold) {
+    const retry = () => {
+      dismissed.delete(sig);
+      const fresh = readBlock(el);
+      runSummary(el, fresh.text ? fresh : block, sig, autoFold);
+    };
+    // pictures first: once the message is folded, lazy-loaded ones would never load
+    const images = await grabImages(block.imgs);
+    const srcs = block.imgs.map(srcOf);
+    const { text } = block;
     const box = attachBox(el, sig, autoFold, retry);
     // 1) instant local cache, 2) otherwise call Claude (the host also has a disk cache)
-    const peek = await send({ type: 'peekCache', text }, 5000);
-    if (peek?.ok && peek.data) return box.render(peek.data.summary, true);
+    const peek = await send({ type: 'peekCache', text, images }, 5000);
+    if (peek?.ok && peek.data) return box.render(peek.data.summary, srcs);
     box.loading();
-    const res = await send({ type: 'summarize', text }, 120_000);
-    if (res?.ok) box.render(res.data.summary, res.data.cached);
+    const res = await send({ type: 'summarize', text, images }, 120_000);
+    if (res?.ok) box.render(res.data.summary, srcs);
     else box.error(res?.error || 'erreur inconnue');
   }
 
@@ -305,6 +385,10 @@
     code { font: .9em/1.3 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; padding: 1px 5px; border-radius: 5px;
       background: rgba(0,0,0,.08); border: 1px solid rgba(0,0,0,.08); white-space: break-spaces; overflow-wrap: anywhere; }
     @media (prefers-color-scheme: dark) { code { background: rgba(255,255,255,.1); border-color: rgba(255,255,255,.12); } }
+    .thumbs { display: flex; flex-wrap: wrap; gap: 6px; margin: 5px 0 4px; }
+    .thumbs img { height: 72px; max-width: 180px; object-fit: cover; border-radius: 6px; cursor: zoom-in;
+      border: 1px solid rgba(217,119,87,.35); background: #fff; }
+    .thumbs img.big { height: auto; max-width: 100%; object-fit: contain; cursor: zoom-out; }
     .muted { opacity: .7; font-style: italic; margin-top: 4px; }
     .err { color: #c0392b; margin-top: 4px; white-space: pre-wrap; }
     .retry { color: #c2603f; font-weight: 600; margin-top: 4px; display: inline-block; }
@@ -344,8 +428,8 @@
     if (autoFold) setFolded(true); // wall of text folded by default, the TL;DR takes its place
     return {
       loading() { const d = document.createElement('div'); d.className = 'muted'; d.textContent = L('box_loading'); body.replaceChildren(d); },
-      render(summary, cached) {
-        body.replaceChildren(renderSummary(summary));
+      render(summary, srcs = []) {
+        body.replaceChildren(renderSummary(summary, srcs));
       },
       error(msg) {
         setFolded(false); // no summary: give the text back
@@ -360,16 +444,41 @@
     };
   }
 
-  // `code` becomes real inline code (commands, paths, names), the rest stays plain text
+  // `code` becomes real inline code (commands, paths, names), the rest stays plain text.
+  // [image N] labels are taken out and returned: the picture goes under the line.
   function fillInline(node, text) {
+    const refs = [];
+    text = text.replace(/\s*\[(?:image|img)\s*(\d+)\]/gi, (_, n) => { refs.push(Number(n)); return ''; }).trim();
     text.split(/`([^`\n]+)`/).forEach((part, i) => {
       if (!part) return;
       if (i % 2) { const c = document.createElement('code'); c.textContent = part; node.append(c); }
       else node.append(part);
     });
+    return refs;
   }
 
-  function renderSummary(summary) {
+  // Thumbnails of the message's own pictures (already loaded by the page); click to enlarge.
+  function thumbs(nums, srcs) {
+    const row = document.createElement('div');
+    row.className = 'thumbs';
+    for (const n of nums) {
+      const img = document.createElement('img');
+      img.src = srcs[n - 1];
+      img.alt = `image ${n}`;
+      actions.set(img, () => img.classList.toggle('big'));
+      row.append(img);
+    }
+    return row;
+  }
+
+  function renderSummary(summary, srcs = []) {
+    const used = new Set();
+    // each picture shown once, in the order of the TL;DR
+    const place = (node, refs) => {
+      const nums = refs.filter((n) => srcs[n - 1] && !used.has(n));
+      nums.forEach((n) => used.add(n));
+      if (nums.length) node.append(thumbs(nums, srcs));
+    };
     const frag = document.createDocumentFragment();
     const lines = summary.split('\n').map((l) => l.trim()).filter(Boolean);
     const BULLET = /^([-*•]|\d+[.)])\s+/;
@@ -381,15 +490,17 @@
       if (BULLET.test(line) && lines.length > 1) {
         if (!ul) { ul = document.createElement('ul'); frag.append(ul); }
         const li = document.createElement('li');
-        fillInline(li, text);
+        place(li, fillInline(li, text));
         ul.append(li);
       } else {
         ul = null;
         const p = document.createElement('p');
-        fillInline(p, text);
+        place(p, fillInline(p, text));
         frag.append(p);
       }
     }
+    // pictures the TL;DR did not mention: still there, at the end, in the message's order
+    place(frag, srcs.map((_, i) => i + 1));
     return frag;
   }
 
@@ -425,11 +536,11 @@
       const el = pillTarget;
       hidePill();
       if (!el?.isConnected) return;
-      const text = el.innerText.trim();
-      const sig = signature(text);
+      const block = readBlock(el);
+      const sig = signature(block.text);
       processed.set(el, sig);
       dismissed.delete(sig);
-      runSummary(el, text, sig, true);
+      runSummary(el, block, sig, true);
     });
     pill.addEventListener('mouseenter', () => clearTimeout(hideTimer));
     pill.addEventListener('mouseleave', () => scheduleHide());
@@ -494,7 +605,8 @@
       for (const el of findCandidates(root, minLen)) {
         buttonable.add(el);
         if (el.textContent.length < settings.minChars) continue;
-        if (processed.get(el) === signature(el.innerText.trim())) continue;
+        if (el.previousElementSibling?.hasAttribute?.(BOX_ATTR)) continue; // already has its TL;DR
+        if (processed.get(el) === signature(readBlock(el).text)) continue;
         io.observe(el);
       }
     }
@@ -505,6 +617,8 @@
     // SPA navigation (Jira /jira -> /browse): rescan the whole page, the allowlist may now match
     if (location.href !== lastHref) { lastHref = location.href; scheduleScan(document.body); }
     for (const m of muts) {
+      // our own [image N] labels, added and removed in the same instant
+      if (m.type === 'childList' && [...m.addedNodes, ...m.removedNodes].every((n) => n.nodeType === 1 && n.hasAttribute(MARK_ATTR))) continue;
       const t = m.target.nodeType === 1 ? m.target : m.target.parentElement;
       if (!t || t.closest(`[${BOX_ATTR}]`) || ourHosts.has(t)) continue;
       scheduleScan(t);
@@ -517,7 +631,7 @@
     const sel = window.getSelection();
     const anchor = sel?.rangeCount ? sel.getRangeAt(0).commonAncestorContainer : document.body;
     const el = anchor.nodeType === 1 ? anchor : anchor.parentElement;
-    runSummary(el, msg.text, `sel:${msg.text.length}:${msg.text.slice(0, 40)}`, false);
+    runSummary(el, { text: msg.text, imgs: [] }, `sel:${msg.text.length}:${msg.text.slice(0, 40)}`, false);
   });
 
   loadSettings().then(() => scheduleScan());

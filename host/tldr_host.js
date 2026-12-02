@@ -33,6 +33,9 @@ Sum it up the way a sharp coworker would tell it out loud, in a few seconds, to 
 - Same language as the message.
 Reply with the summary only.`;
 
+const IMAGES_NOTE = `The message contains pictures (screenshots, diagrams...). Each one comes right after its label [image N], where it sits in the message. They are part of the message: read them like its text.
+When a line of your TL;DR is about what a picture shows, end that line with its label, e.g. "- The Save button stays grey [image 2]". Use only labels that exist. Don't describe what pictures look like for nothing.`;
+
 const VERIFY_PROMPT = `You receive a message posted by a coworker (Jira, chat, email...). Automatic rules already flagged it as suspicious.
 ${GUARD}
 Step 1: decide whether it was generated or formatted by an AI (Claude, ChatGPT...), possibly touched up by a human.
@@ -82,7 +85,7 @@ function send(obj) {
 async function handle(msg) {
   switch (msg.type) {
     case 'status': return { id: msg.id, ok: true, ...(await status()) };
-    case 'summarize': return { id: msg.id, ok: true, ...(await summarize(msg.text, msg.model, msg.mode, msg.outLang, msg.custom)) };
+    case 'summarize': return { id: msg.id, ok: true, ...(await summarize(msg.text, msg.model, msg.mode, msg.outLang, msg.custom, msg.images)) };
     case 'clearCache': return { id: msg.id, ok: true, removed: clearCache() };
     default: throw new Error(`unknown message type: ${msg.type}`);
   }
@@ -142,19 +145,26 @@ async function withLock(file, compute) {
   }
 }
 
-function cacheKey(text, model, mode, outLang, custom) {
-  return crypto.createHash('sha256').update(`${PROMPT_VERSION}|${mode}|${model}|${outLang}|${custom}|${normalize(text)}`).digest('hex');
+// Pictures of the message: [{ n, data (JPEG base64) }]
+const imagesOf = (images) => (Array.isArray(images) ? images : [])
+  .filter((i) => Number.isInteger(i?.n) && typeof i.data === 'string' && /^[A-Za-z0-9+/=]+$/.test(i.data)).slice(0, 6);
+// Must stay identical to imagesKey() in extension/background.js. Text-only keys don't change.
+const imagesKey = (images) => (images.length ? `|img:${images.map((i) => `${i.n}:${i.data}`).join('|')}` : '');
+
+function cacheKey(text, model, mode, outLang, custom, images = []) {
+  return crypto.createHash('sha256').update(`${PROMPT_VERSION}|${mode}|${model}|${outLang}|${custom}|${normalize(text)}${imagesKey(images)}`).digest('hex');
 }
 
-async function summarize(text, model = 'haiku', mode = 'summarize', outLang = '', custom = '') {
+async function summarize(text, model = 'haiku', mode = 'summarize', outLang = '', custom = '', images = []) {
   if (!text || text.length < 50) throw new Error('text too short');
   custom = String(custom || '').trim().slice(0, 1000);
-  const key = cacheKey(text, model, mode, outLang, custom);
+  images = imagesOf(images);
+  const key = cacheKey(text, model, mode, outLang, custom, images);
   const file = path.join(CACHE_DIR, `${key}.json`);
   const cached = readCache(file);
   if (cached) return { summary: cached.summary, cached: true, key };
   const res = await withLock(file, async () => {
-    const summary = await askClaude(text, model, mode, outLang, custom);
+    const summary = await askClaude(text, model, mode, outLang, custom, images);
     writeCache(file, { summary, model, at: new Date().toISOString() });
     return summary;
   });
@@ -162,8 +172,9 @@ async function summarize(text, model = 'haiku', mode = 'summarize', outLang = ''
   return { summary: res.summary, cached: false, key };
 }
 
-async function askClaude(text, model, mode, outLang, custom) {
+async function askClaude(text, model, mode, outLang, custom, images = []) {
   let prompt = mode === 'verify' ? VERIFY_PROMPT : SYSTEM_PROMPT;
+  if (images.length) prompt += `\n\n${IMAGES_NOTE}`;
   if (/^[A-Za-z ()]{2,40}$/.test(outLang)) prompt += `\nWrite the TL;DR in ${outLang}, whatever the language of the message.`;
   // The reader's own instructions: they shape every TL;DR (never the rule about not answering the message).
   // Repeated after the message too: the last thing the model reads is what it follows best.
@@ -177,11 +188,28 @@ ${custom}
   if (prefs) prompt += `\n\n${prefs}`;
   let input = `<message>\n${text.slice(0, 40_000)}\n</message>`;
   if (prefs) input += `\n\nReminder, apply the reader's instructions to your TL;DR (unless you reply NOT_AI):\n${custom}`;
-  const summary = await runClaude(input, model, prompt);
+  const summary = await runClaude(input, model, prompt, images);
   return mode === 'verify' && /^\s*NOT_AI\b/.test(summary) ? 'NOT_AI' : summary;
 }
 
-function runClaude(text, model, systemPrompt) {
+// Text cut at each [image N] label, with the picture right after it: Claude sees them in the message's order.
+function contentBlocks(text, images) {
+  const byN = new Map(images.map((i) => [i.n, i.data]));
+  const blocks = [];
+  let buf = '';
+  for (const part of text.split(/(\[image \d+\])/)) {
+    buf += part;
+    const m = /^\[image (\d+)\]$/.exec(part);
+    if (!m || !byN.has(Number(m[1]))) continue;
+    blocks.push({ type: 'text', text: buf });
+    blocks.push({ type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: byN.get(Number(m[1])) } });
+    buf = '';
+  }
+  if (buf.trim()) blocks.push({ type: 'text', text: buf });
+  return blocks;
+}
+
+function runClaude(text, model, systemPrompt, images = []) {
   return new Promise((resolve, reject) => {
     const args = [
       '-p',
@@ -192,7 +220,9 @@ function runClaude(text, model, systemPrompt) {
       '--no-session-persistence',
       '--system-prompt', systemPrompt,
     ];
-    log('claude', model);
+    // pictures: claude -p only takes them as stream-json (one user message, then a final "result" line)
+    if (images.length) args.push('--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose');
+    log('claude', model, images.length ? `${images.length} images` : '');
     const child = spawn(CLAUDE, args, { cwd: os.tmpdir(), env: process.env });
     let out = '', err = '';
     const timer = setTimeout(() => { child.kill('SIGKILL'); reject(new Error('claude timed out')); }, TIMEOUT_MS);
@@ -201,10 +231,18 @@ function runClaude(text, model, systemPrompt) {
     child.on('error', (e) => { clearTimeout(timer); reject(e); });
     child.on('close', (code) => {
       clearTimeout(timer);
+      if (images.length && code === 0) {
+        const result = out.trim().split('\n').reverse().map((l) => { try { return JSON.parse(l); } catch { return null; } })
+          .find((o) => o?.type === 'result');
+        if (result && !result.is_error && typeof result.result === 'string' && result.result.trim()) return resolve(result.result.trim());
+        return reject(new Error(`claude: ${String(result?.result || result?.subtype || 'no result').slice(0, 500)}`));
+      }
       if (code === 0 && out.trim()) resolve(out.trim());
-      else reject(new Error(`claude exit ${code}: ${(err || out).trim().slice(0, 500)}`));
+      else reject(new Error(`claude exit ${code}: ${(err || out).trim().slice(-500)}`));
     });
-    child.stdin.end(text);
+    child.stdin.end(images.length
+      ? `${JSON.stringify({ type: 'user', message: { role: 'user', content: contentBlocks(text, images) } })}\n`
+      : text);
   });
 }
 

@@ -17,6 +17,8 @@ Spots AI walls of text in Google Chat and Jira (add any site from the popup), fo
 
 <img src="docs/feature-tracker.png" alt="An issue tracker comment before and after: a long root-cause analysis folded into 3 bullets.">
 
+**Screenshots too.** Pictures in the message are read by Claude, and each one shows up under the bullet it belongs to.
+
 **Your rules.** Tell it how you like your TL;DRs, it applies them to every one.
 
 <img src="docs/feature-instructions.png" alt="The default TL;DR next to one written with the instruction: one sentence max, start with what I need to do.">
