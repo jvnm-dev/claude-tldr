@@ -70,6 +70,16 @@ function bindControls() {
       s[id] = v; save({ [id]: v }); render();
     };
   }
+  let customTimer = null;
+  $('customPrompt').oninput = (e) => {
+    clearTimeout(customTimer);
+    customTimer = setTimeout(() => {
+      s.customPrompt = e.target.value;
+      save({ customPrompt: s.customPrompt });
+      $('customSaved').classList.add('on');
+      setTimeout(() => $('customSaved').classList.remove('on'), 1200);
+    }, 500);
+  };
   $('clear').onclick = async () => {
     await send({ type: 'clearCache' });
     $('cache').textContent = t(lang, 'cleared');
@@ -148,6 +158,8 @@ function render() {
   $('minChars').value = s.minChars;
   $('minCharsOut').textContent = `${s.minChars} ${t(lang, 'chars')}`;
   $('verifyDoubtful').checked = s.verifyDoubtful;
+  if (document.activeElement !== $('customPrompt')) $('customPrompt').value = s.customPrompt || '';
+  $('customPrompt').placeholder = t(lang, 'custom_prompt_ph');
   $('showButton').checked = s.showButton;
   for (const id of ['model', 'summaryLang']) {
     for (const b of $(id).querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.v === s[id]));

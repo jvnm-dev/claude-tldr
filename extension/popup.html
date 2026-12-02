@@ -104,6 +104,13 @@
   .add button { all: unset; cursor: pointer; padding: 6px 11px; border-radius: 9px; background: var(--accent); color: #fff; font-weight: 600; font-size: 12px; }
   .add button:hover { filter: brightness(1.05); }
 
+  /* custom instructions */
+  textarea { width: 100%; box-sizing: border-box; resize: vertical; min-height: 58px; padding: 8px 10px; border-radius: 10px;
+    border: 1px solid var(--line); background: var(--bg); color: var(--ink); font: 12.5px/1.45 inherit; font-family: inherit; }
+  textarea:focus { outline: none; border-color: var(--accent); }
+  .saved { color: var(--ok); font-size: 11px; margin-top: -3px; opacity: 0; transition: opacity .2s; }
+  .saved.on { opacity: 1; }
+
   /* buttons */
   .grant { all: unset; cursor: pointer; text-align: center; padding: 9px; border-radius: 10px; background: var(--accent); color: #fff; font-weight: 600; }
   .grant:hover { filter: brightness(1.05); }
@@ -163,6 +170,9 @@
       <div class="seg" id="model"><button data-v="haiku"><b>Haiku</b> · <span data-i18n="model_haiku"></span></button><button data-v="sonnet"><b>Sonnet</b> · <span data-i18n="model_sonnet"></span></button></div></div>
     <div class="row stack"><span class="lbl" data-i18n="summary_lang"></span>
       <div class="seg" id="summaryLang"><button data-v="source" data-i18n="summary_lang_source"></button><button data-v="ui" data-i18n="summary_lang_ui"></button></div></div>
+    <div class="row stack"><div class="txt"><label for="customPrompt" data-i18n="custom_prompt"></label><small data-i18n="custom_prompt_help"></small></div>
+      <textarea id="customPrompt" rows="3" maxlength="1000" spellcheck="false"></textarea>
+      <small class="saved" id="customSaved" data-i18n="saved"></small></div>
   </section>
 
   <footer><span id="cache"></span><button class="ghost" id="clear" data-i18n="clear"></button></footer>

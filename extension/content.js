@@ -269,20 +269,22 @@
   // inline logo (data URI): no web-accessible resource that sites could detect
   const LOGO = 'data:image/svg+xml,' + encodeURIComponent("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 128 128\" width=\"128\" height=\"128\"><rect x=\"4\" y=\"4\" width=\"120\" height=\"120\" rx=\"30\" fill=\"#d97757\"/><g transform=\"rotate(-8 50 56)\"><rect x=\"20\" y=\"12\" width=\"60\" height=\"86\" rx=\"9\" fill=\"#faf9f5\"/><g stroke=\"#d97757\" stroke-width=\"5\" stroke-linecap=\"round\" opacity=\".55\"><line x1=\"31\" y1=\"27\" x2=\"69\" y2=\"27\"/><line x1=\"31\" y1=\"38\" x2=\"64\" y2=\"38\"/><line x1=\"31\" y1=\"49\" x2=\"69\" y2=\"49\"/><line x1=\"31\" y1=\"60\" x2=\"58\" y2=\"60\"/><line x1=\"31\" y1=\"71\" x2=\"67\" y2=\"71\"/><line x1=\"31\" y1=\"82\" x2=\"52\" y2=\"82\"/></g></g><circle cx=\"86\" cy=\"86\" r=\"30\" fill=\"#f4dccb\" stroke=\"#faf9f5\" stroke-width=\"5\"/><path d=\"M70 80 q6 5 12 0\" fill=\"none\" stroke=\"#5a2e1f\" stroke-width=\"4\" stroke-linecap=\"round\"/><path d=\"M90 80 q6 5 12 0\" fill=\"none\" stroke=\"#5a2e1f\" stroke-width=\"4\" stroke-linecap=\"round\"/><path d=\"M74 98 q4 -4 8 0 t8 0 t8 0\" fill=\"none\" stroke=\"#5a2e1f\" stroke-width=\"4\" stroke-linecap=\"round\"/><path d=\"M108 64 q5 8 0 11 q-5 -3 0 -11z\" fill=\"#8fc1e3\"/><g transform=\"translate(103 24)\" stroke=\"#faf9f5\" stroke-width=\"5\" stroke-linecap=\"round\"><line x1=\"0\" y1=\"-12\" x2=\"0\" y2=\"12\"/><line x1=\"-12\" y1=\"0\" x2=\"12\" y2=\"0\"/><line x1=\"-8.5\" y1=\"-8.5\" x2=\"8.5\" y2=\"8.5\"/><line x1=\"-8.5\" y1=\"8.5\" x2=\"8.5\" y2=\"-8.5\"/></g></svg>");
   const CSS = `
-    :host { all: initial; display: block; margin: 6px 0 8px; }
-    .box { font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; border-left: 3px solid #d97757;
-      background: rgba(217,119,87,.08); color: inherit; padding: 8px 10px; border-radius: 6px; cursor: default; }
-    .head { display: flex; align-items: center; gap: 8px; font-weight: 600; color: #c2603f; }
+    :host { all: initial; display: block; margin: 2px 0 8px; }
+    :host(.folded) { margin: 0; }
+    .box { font: 13.5px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: inherit; cursor: default;
+      background: rgba(217,119,87,.07); border: 1px solid rgba(217,119,87,.32); border-radius: 12px; padding: 7px 12px 9px; }
+    .head { display: flex; align-items: center; gap: 7px; font-weight: 650; font-size: 12px; letter-spacing: .2px; color: #c2603f; margin-bottom: 3px; }
     .tag { font-weight: 400; font-size: 11px; opacity: .6; }
     .logo { width: 16px; height: 16px; border-radius: 4px; flex: none; }
     .sp { flex: 1; }
     button { all: unset; cursor: pointer; font-size: 11px; opacity: .75; padding: 2px 6px; border-radius: 4px; }
     button:hover { opacity: 1; background: rgba(217,119,87,.15); }
-    ul { margin: 6px 0 0; padding-left: 18px; } li { margin: 2px 0; }
+    ul { margin: 2px 0 0; padding-inline-start: 18px; } li { margin: 2px 0; } li::marker { color: #d97757; }
+    p { margin: 0 0 3px; }
     .muted { opacity: .7; font-style: italic; margin-top: 4px; }
     .err { color: #c0392b; margin-top: 4px; white-space: pre-wrap; }
     .retry { color: #c2603f; font-weight: 600; margin-top: 4px; display: inline-block; }
-    @media (prefers-color-scheme: dark) { .box { background: rgba(217,119,87,.14); } .head, .retry { color: #e8957a; } .err { color: #ff8a80; } }
+    @media (prefers-color-scheme: dark) { .box { background: rgba(217,119,87,.12); border-color: rgba(217,119,87,.4); } .head, .retry { color: #e8957a; } .err { color: #ff8a80; } }
   `;
 
   function attachBox(el, sig, autoFold = true, retry = null) {
@@ -304,6 +306,7 @@
     const setFolded = (v) => {
       folded = v;
       el.style.display = folded ? 'none' : '';
+      host.classList.toggle('folded', folded);
       fold.textContent = folded ? L('box_unfold') : L('box_fold');
     };
     actions.set(fold, () => setFolded(!folded));
@@ -318,7 +321,6 @@
     return {
       loading() { const d = document.createElement('div'); d.className = 'muted'; d.textContent = L('box_loading'); body.replaceChildren(d); },
       render(summary, cached) {
-        tag.textContent = cached ? `· ${L('box_cached')}` : '';
         body.replaceChildren(renderSummary(summary));
       },
       error(msg) {
@@ -335,14 +337,26 @@
   }
 
   function renderSummary(summary) {
-    const ul = document.createElement('ul');
+    const frag = document.createDocumentFragment();
     const lines = summary.split('\n').map((l) => l.trim()).filter(Boolean);
+    const BULLET = /^([-*•]|\d+[.)])\s+/;
+    let ul = null;
     for (const line of lines) {
-      const li = document.createElement('li');
-      li.textContent = line.replace(/^([-*•]|\d+[.)])\s*/, '').replace(/\*\*/g, '');
-      ul.append(li);
+      const text = line.replace(BULLET, '').replace(/\*\*/g, '');
+      // bullets go in a list, plain sentences stay plain text
+      if (BULLET.test(line) && lines.length > 1) {
+        if (!ul) { ul = document.createElement('ul'); frag.append(ul); }
+        const li = document.createElement('li');
+        li.textContent = text;
+        ul.append(li);
+      } else {
+        ul = null;
+        const p = document.createElement('p');
+        p.textContent = text;
+        frag.append(p);
+      }
     }
-    return ul;
+    return frag;
   }
 
   // ---------------- on-demand TL;DR button (option) ----------------

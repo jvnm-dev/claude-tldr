@@ -5,7 +5,7 @@ const api = globalThis.browser ?? globalThis.chrome;
 const { resolveLang, t, langInfo } = globalThis.TLDR_I18N;
 const HOST = 'claude_tldr';
 const MAX_CONCURRENT = 2;
-const CACHE_MAX = 1000;
+const CACHE_MAX = 5000;
 
 const SETTINGS_DEFAULTS = {
   enabled: true,
@@ -17,7 +17,10 @@ const SETTINGS_DEFAULTS = {
   verifyDoubtful: true,
   lang: 'auto',
   summaryLang: 'source',
+  customPrompt: '',
 };
+
+const PROMPT_VERSION = 'v6'; // keep in step with the host: a new version ignores old cached TL;DRs
 
 // ---------- cache ----------
 let memCache = null; // Map key -> { summary, at }
@@ -25,8 +28,10 @@ const inflight = new Map(); // key -> Promise
 
 async function loadCache() {
   if (memCache) return memCache;
-  const { tldrCache = {} } = await api.storage.local.get('tldrCache');
-  memCache = new Map(Object.entries(tldrCache));
+  let stored = {};
+  try { stored = (await api.storage.local.get('tldrCache')).tldrCache || {}; } catch {}
+  memCache = new Map(Object.entries(stored && typeof stored === 'object' ? stored : {})
+    .filter(([, v]) => v && typeof v.summary === 'string'));
   return memCache;
 }
 
@@ -37,8 +42,8 @@ function persistCache() {
     // keep the CACHE_MAX most recent entries
     const entries = [...memCache.entries()].sort((a, b) => b[1].at - a[1].at).slice(0, CACHE_MAX);
     memCache = new Map(entries);
-    await api.storage.local.set({ tldrCache: Object.fromEntries(entries) });
-  }, 1000);
+    try { await api.storage.local.set({ tldrCache: Object.fromEntries(entries) }); } catch {} // the host's disk cache is the backstop
+  }, 300); // short: Chrome may stop the service worker soon after a reply
 }
 
 async function sha256(str) {
@@ -47,7 +52,9 @@ async function sha256(str) {
   return [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-const normalize = (t) => t.replace(/\s+/g, ' ').trim();
+// Same text = same key, whatever invisible differences the page adds (spacing, zero-width chars, emoji variants).
+// Must stay identical to normalize() in host/tldr_host.js.
+const normalize = (t) => String(t).normalize('NFKC').replace(/[\u200B-\u200D\u2060\uFEFF\uFE0E\uFE0F]/g, '').replace(/\s+/g, ' ').trim();
 
 // ---------- native host ----------
 let active = 0;
@@ -83,17 +90,25 @@ async function getSettings() {
 // language forced on the TL;DR ('' = the message's own)
 const outLangOf = (st) => (st.summaryLang === 'ui' ? langInfo(resolveLang(st.lang)).english : '');
 
+const customOf = (st) => String(st.customPrompt || '').trim().slice(0, 1000);
+const keyOf = (st, mode, text) =>
+  sha256(`${PROMPT_VERSION}|${mode}|${st.model}|${outLangOf(st)}|${customOf(st)}|${normalize(text)}`);
+
 async function summarize(text, mode = 'summarize') {
   const st = await getSettings();
   const { model } = st;
   const outLang = outLangOf(st);
-  const key = await sha256(`${mode}|${model}|${outLang}|${normalize(text)}`);
+  const key = await keyOf(st, mode, text);
   const cache = await loadCache();
   const hit = cache.get(key);
-  if (hit) return { summary: hit.summary, notAi: hit.summary === 'NOT_AI', cached: true, key };
+  if (hit) {
+    hit.at = Date.now(); // most recently used stays longest
+    persistCache();
+    return { summary: hit.summary, notAi: hit.summary === 'NOT_AI', cached: true, key };
+  }
   if (inflight.has(key)) return inflight.get(key);
 
-  const p = native({ type: 'summarize', text, model, mode, outLang })
+  const p = native({ type: 'summarize', text, model, mode, outLang, custom: customOf(st) })
     .then((res) => {
       cache.set(key, { summary: res.summary, at: Date.now() });
       persistCache();
@@ -112,7 +127,7 @@ api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       case 'peekCache': {
         // instant answer when already in the local cache (no host call)
         const st = await getSettings();
-        const key = await sha256(`summarize|${st.model}|${outLangOf(st)}|${normalize(msg.text)}`);
+        const key = await keyOf(st, 'summarize', msg.text);
         const hit = (await loadCache()).get(key);
         return hit ? { summary: hit.summary, cached: true, key } : null;
       }
