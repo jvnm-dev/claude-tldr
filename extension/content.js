@@ -395,7 +395,7 @@
 
   // ---------------- on-demand TL;DR button (option) ----------------
   // A single floating pill follows the hovered message: nothing is injected into each message.
-  const BUTTON_MIN = 80; // below this, a TL;DR makes no sense
+  const BUTTON_MIN = 280; // below this (a few lines), a TL;DR is pointless
   const buttonable = new WeakSet();
   let pill = null, pillBtn = null, pillTarget = null, hideTimer = null;
 
@@ -444,7 +444,9 @@
     pill.style.display = 'block';
     const w = pillBtn.offsetWidth || 70;
     const h = pillBtn.offsetHeight || 26;
-    pill.style.top = `${Math.max(4, r.top - h + 2)}px`; // just above the top-right corner, without covering the text
+    // just below the bottom-right corner: sites put their own hover toolbars at the top right (Google Chat, Jira).
+    // For a message taller than the screen, stick to the bottom of the screen instead.
+    pill.style.top = `${Math.max(4, Math.min(r.bottom + 4, innerHeight - h - 8))}px`;
     pill.style.left = `${Math.min(Math.max(4, r.right - w), innerWidth - w - 8)}px`;
     requestAnimationFrame(() => pill.classList.add('on'));
   }
@@ -461,9 +463,11 @@
     if (!settings?.showButton || !activeHere()) return;
     const path = e.composedPath();
     if (pill && path.includes(pill)) return;
+    // never on a message that already has a TL;DR: hovering its box, the folded message, or a wrapper around them
+    if (path.some((n) => n instanceof Element && n !== pill && n.hasAttribute(BOX_ATTR))) return scheduleHide();
     const el = path.find((n) => n instanceof Element && buttonable.has(n));
-    const hasBox = el?.previousElementSibling?.hasAttribute?.(BOX_ATTR);
-    if (!el || hasBox) return scheduleHide();
+    const hasBox = el && (el.previousElementSibling?.hasAttribute?.(BOX_ATTR) || el.querySelector(`[${BOX_ATTR}]`));
+    if (!el || hasBox || el.innerText.trim().length < BUTTON_MIN) return scheduleHide();
     if (el !== pillTarget || pill?.style.display === 'none') showPill(el);
     else clearTimeout(hideTimer);
   }, { passive: true });
