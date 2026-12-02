@@ -5,9 +5,11 @@
 <p align="center"><i>Your coworker asked Claude. Claude answered with 47 lines. Your coworker pasted them into Jira.<br>
 This extension folds them up and tells you what they meant.</i></p>
 
+<p align="center"><img src="docs/before-after.png" alt="Before: a 40-line AI message. After: a 4-bullet TL;DR."></p>
+
 ## TL;DR
 
-Spots AI walls of text on screen, folds them, shows 3 bullet points instead. Summarized by **your** Claude (Claude Code), no API key.
+Spots AI walls of text in Google Chat and Jira (add any site from the popup), folds them, shows 3 bullet points instead. Summarized by **your** Claude (Claude Code), no API key.
 
 ## Install
 
