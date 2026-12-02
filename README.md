@@ -5,11 +5,29 @@
 <p align="center"><i>Your coworker asked Claude. Claude answered with 47 lines. Your coworker pasted them into Jira.<br>
 This extension folds them up and tells you what they meant.</i></p>
 
-<p align="center"><img src="docs/before-after.png" alt="Before: a 40-line AI message. After: a 4-bullet TL;DR."></p>
+<p align="center"><img src="docs/before-after.png" alt="Before: a 40-line AI message in a chat. After: a 3-line TL;DR, and the short human reply below is left alone."></p>
 
 ## TL;DR
 
-Spots AI walls of text in Google Chat and Jira (add any site from the popup), folds them, shows 3 bullet points instead. Summarized by **your** Claude (Claude Code), no API key.
+Spots AI walls of text in Google Chat and Jira (add any site from the popup), folds them, shows 3 bullet points instead. Humans are left alone. Summarized by **your** Claude (Claude Code), no API key.
+
+## What it does
+
+**Jira comments too.** The 1,300-character "detailed breakdown" becomes what you actually need.
+
+<img src="docs/feature-tracker.png" alt="An issue tracker comment before and after: a long root-cause analysis folded into 3 bullets.">
+
+**Your rules.** Tell it how you like your TL;DRs, it applies them to every one.
+
+<img src="docs/feature-instructions.png" alt="The default TL;DR next to one written with the instruction: one sentence max, start with what I need to do.">
+
+**Any language in, yours out.** By default the TL;DR speaks the extension's language. Or the message's, or any other.
+
+<img src="docs/feature-language.png" alt="A French status update folded into an English TL;DR.">
+
+**One popup.** Sites, sensitivity, model, language, your instructions.
+
+<img src="docs/feature-settings.png" alt="The settings popup in light and dark themes.">
 
 ## Install
 

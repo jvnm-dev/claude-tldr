@@ -1,0 +1,7 @@
+{
+ "custom": "Nothing for you to do: WEB-1234 is done (the \"Sbumit\" typo on the Submit button is fixed), and the PR still needs a team review before it merges.",
+ "fr": "The billing service migration is done, with no incidents and response times about 35% faster.\n\n- Rollback is possible until Friday. The old code gets deleted that day.\n- Finance validates on Thursday, so raise any concerns before then.",
+ "chat": "WEB-1234 is done: the contact form's \"Sbumit\" label is now \"Submit\" in ContactForm.tsx. It's ready for PR review.\n\n- Someone on the team needs to review the PR, then merge it. It ships in the next release.\n- Optional: add a spell checker to CI so typos like this get caught earlier.",
+ "fr_source": "La migration de la facturation est terminée depuis lundi, sans incident, et les temps de réponse ont baissé d'environ 35 %.\n\n- Le rollback reste possible jusqu'à vendredi.\n- La Finance valide jeudi, puis l'ancien code est supprimé vendredi.",
+ "jira": "- A coworker found EU checkout failures: 3-D Secure cards return `requires_action`, and `CheckoutService` treats that as a failure. About 310 orders/week hit it.\n- Fix: handle `requires_action` with a 3DS redirect, add an SCA integration test, and optionally monitor the `requires_action` rate. They estimate 1 day plus review.\n- They're waiting for a go-ahead or objections before starting tomorrow."
+}
