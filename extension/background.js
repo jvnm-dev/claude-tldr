@@ -14,6 +14,7 @@ const SETTINGS_DEFAULTS = {
   threshold: 6,
   sites: globalThis.TLDR_SITES.DEFAULT_SITES,
   showButton: false,
+  manual: false, // no automatic TL;DR: only the hover button
   verifyDoubtful: true,
   lang: 'auto',
   summaryLang: 'ui', // 'ui' = the extension's language, 'source' = the message's, or a language code

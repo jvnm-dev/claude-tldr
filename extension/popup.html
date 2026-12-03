@@ -71,6 +71,7 @@
   .switch input:checked::after { transform: translateX(15px); }
   [dir="rtl"] .switch input:checked::after { transform: translateX(-15px); }
   .switch input:disabled { opacity: .45; cursor: default; }
+  #autoOpts.off { opacity: .45; pointer-events: none; }
 
   /* sliders */
   .slider { padding: 9px 0; }
@@ -159,6 +160,8 @@
 
   <section class="card">
     <h2 data-i18n="sec_detection"></h2>
+    <div class="row"><div class="txt"><label for="manual" data-i18n="manual"></label><small data-i18n="manual_help"></small></div><span class="switch"><input type="checkbox" id="manual"></span></div>
+    <div id="autoOpts">
     <div class="slider">
       <div class="head"><span class="lbl" data-i18n="threshold"></span><output id="thresholdOut"></output></div>
       <input type="range" id="sensitivity" min="1" max="10" step="1">
@@ -169,6 +172,7 @@
       <input type="range" id="minChars" min="100" max="1500" step="50">
     </div>
     <div class="row"><div class="txt"><label for="verifyDoubtful" data-i18n="verify"></label><small data-i18n="verify_help"></small></div><span class="switch"><input type="checkbox" id="verifyDoubtful"></span></div>
+    </div>
     <div class="row"><div class="txt"><label for="showButton" data-i18n="button"></label><small data-i18n="button_help"></small></div><span class="switch"><input type="checkbox" id="showButton"></span></div>
   </section>
 

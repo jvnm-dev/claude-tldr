@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Claude TL;DR",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "Collapses AI-written walls of text and shows a TL;DR instead, using your own Claude (Claude Code).",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvlPlDMEic67XlTLFk/5tBbWjoyR2ewoDSTeQebIqD4/0C6IXDQgh7ozsTbyVQhjFWqD3QcwaT9AAhD41vSttGfzfyCAVxQ7/hIhjtO3jCkBn2/lzckQFDIU4mP7El3jmbAmCA2SMnm4qHvGM8JFZmQAaEE/aXWjFbhKKozAyeSl44MD1PAIFFxmAFgH350LiYOpAbb0KXZAHpAN0zqHyLkAPChkhQKdNgFywLmRAOaiH2VuA1Zv7umWcJcXrjkG83WTLdkE6bIjYE2H0fqPw+z5B6373BaWMpC833kimHT43e2IOf27ONkL1C7aRm/sjGE5ZY/muNO6QA4Z8DMpxjwIDAQAB",
   "permissions": [

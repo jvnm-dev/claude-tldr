@@ -60,8 +60,8 @@ function bindControls() {
   $('sensitivity').onchange = (e) => { s.threshold = toThreshold(Number(e.target.value)); save({ threshold: s.threshold }); };
   $('minChars').oninput = (e) => { $('minCharsOut').textContent = `${e.target.value} ${t(lang, 'chars')}`; };
   $('minChars').onchange = (e) => { s.minChars = Number(e.target.value); save({ minChars: s.minChars }); };
-  for (const id of ['verifyDoubtful', 'showButton']) {
-    $(id).onchange = (e) => { s[id] = e.target.checked; save({ [id]: s[id] }); };
+  for (const id of ['verifyDoubtful', 'showButton', 'manual']) {
+    $(id).onchange = (e) => { s[id] = e.target.checked; save({ [id]: s[id] }); render(); };
   }
   $('summaryLang').onchange = (e) => { s.summaryLang = e.target.value; save({ summaryLang: s.summaryLang }); };
   for (const id of ['model']) {
@@ -161,7 +161,12 @@ function render() {
   $('verifyDoubtful').checked = s.verifyDoubtful;
   if (document.activeElement !== $('customPrompt')) $('customPrompt').value = s.customPrompt || '';
   $('customPrompt').placeholder = t(lang, 'custom_prompt_ph');
-  $('showButton').checked = s.showButton;
+  // manual: nothing automatic, the hover button is the only way in
+  $('manual').checked = !!s.manual;
+  $('autoOpts').classList.toggle('off', !!s.manual);
+  for (const id of ['sensitivity', 'minChars', 'verifyDoubtful']) $(id).disabled = !!s.manual;
+  $('showButton').checked = s.showButton || !!s.manual;
+  $('showButton').disabled = !!s.manual;
   const opts = [
     { v: 'ui', label: `🌐 ${t(lang, 'summary_lang_ui')} (${info.name})` },
     { v: 'source', label: `💬 ${t(lang, 'summary_lang_source')}` },

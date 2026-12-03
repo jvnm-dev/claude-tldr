@@ -296,7 +296,7 @@
   const waiting = new WeakSet();
 
   async function handleVisible(el) {
-    if (!el.isConnected || !activeHere() || waiting.has(el)) return;
+    if (!el.isConnected || !activeHere() || settings.manual || waiting.has(el)) return;
     waiting.add(el);
     try { await processBlock(el); } finally { waiting.delete(el); }
   }
@@ -637,7 +637,7 @@
   const scheduleHide = () => { clearTimeout(hideTimer); hideTimer = setTimeout(hidePill, 250); };
 
   document.addEventListener('mouseover', (e) => {
-    if (!settings?.showButton || !activeHere()) return;
+    if (!(settings?.showButton || settings?.manual) || !activeHere()) return;
     const path = e.composedPath();
     if (pill && path.includes(pill)) return;
     // never on a message that already has a TL;DR: hovering its box, the folded message, or a wrapper around them
@@ -664,12 +664,14 @@
     if (!settings || !activeHere()) { pendingRoots.clear(); return; }
     const roots = [...pendingRoots].filter((r) => r.isConnected);
     pendingRoots = new Set();
-    const minLen = settings.showButton ? Math.min(BUTTON_MIN, settings.minChars) : settings.minChars;
+    const withButton = settings.showButton || settings.manual;
+    const minLen = withButton ? Math.min(BUTTON_MIN, settings.minChars) : settings.minChars;
     // go up a little: a mutation inside a message must re-evaluate the whole message
     const expanded = new Set(roots.map((r) => (r === document.body ? r : r.parentElement?.parentElement || r)));
     for (const root of expanded) {
       for (const el of findCandidates(root, minLen)) {
         buttonable.add(el);
+        if (settings.manual) continue; // manual: TL;DR only on a click on the button
         if (el.textContent.length < settings.minChars) continue;
         if (el.previousElementSibling?.hasAttribute?.(BOX_ATTR)) continue; // already has its TL;DR
         if (processed.get(el) === signature(readBlock(el).text)) continue;
