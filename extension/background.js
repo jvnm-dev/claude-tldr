@@ -18,9 +18,10 @@ const SETTINGS_DEFAULTS = {
   lang: 'auto',
   summaryLang: 'ui', // 'ui' = the extension's language, 'source' = the message's, or a language code
   customPrompt: '',
+  length: 'normal', // TL;DR length, picked in the box: 'short' | 'normal' | 'long'
 };
 
-const PROMPT_VERSION = 'v8'; // keep in step with the host: a new version ignores old cached TL;DRs
+const PROMPT_VERSION = 'v9'; // keep in step with the host: a new version ignores old cached TL;DRs
 
 // ---------- cache ----------
 let memCache = null; // Map key -> { summary, at }
@@ -100,8 +101,11 @@ const imagesOf = (images) => (Array.isArray(images) ? images : [])
   .filter((i) => Number.isInteger(i?.n) && typeof i.data === 'string' && i.data).slice(0, 6);
 // Must stay identical to imagesKey() in host/tldr_host.js. Text-only keys don't change.
 const imagesKey = (images) => (images.length ? `|img:${images.map((i) => `${i.n}:${i.data}`).join('|')}` : '');
-const keyOf = (st, mode, text, images = []) =>
-  sha256(`${PROMPT_VERSION}|${mode}|${st.model}|${outLangOf(st)}|${customOf(st)}|${normalize(text)}${imagesKey(images)}`);
+const lengthOf = (l) => (['short', 'long'].includes(l) ? l : 'normal');
+// Must stay identical to lengthKey() in host/tldr_host.js. 'normal' keys don't change.
+const lengthKey = (l) => (l === 'normal' ? '' : `|len:${l}`);
+const keyOf = (st, mode, text, images = [], length = 'normal') =>
+  sha256(`${PROMPT_VERSION}|${mode}|${st.model}|${outLangOf(st)}|${customOf(st)}|${normalize(text)}${imagesKey(images)}${lengthKey(length)}`);
 
 // Picture the page won't let the content script read (another site): downloaded here, shrunk, JPEG base64.
 async function fetchImage(url) {
@@ -121,12 +125,13 @@ async function fetchImage(url) {
   return btoa(bin);
 }
 
-async function summarize(text, mode = 'summarize', images = []) {
+async function summarize(text, mode = 'summarize', images = [], length) {
   const st = await getSettings();
   const { model } = st;
   const outLang = outLangOf(st);
   images = imagesOf(images);
-  const key = await keyOf(st, mode, text, images);
+  length = lengthOf(length ?? st.length);
+  const key = await keyOf(st, mode, text, images, length);
   const cache = await loadCache();
   const hit = cache.get(key);
   if (hit) {
@@ -136,7 +141,7 @@ async function summarize(text, mode = 'summarize', images = []) {
   }
   if (inflight.has(key)) return inflight.get(key);
 
-  const p = native({ type: 'summarize', text, model, mode, outLang, custom: customOf(st), images })
+  const p = native({ type: 'summarize', text, model, mode, outLang, custom: customOf(st), images, length })
     .then((res) => {
       cache.set(key, { summary: res.summary, at: Date.now() });
       persistCache();
@@ -151,12 +156,12 @@ async function summarize(text, mode = 'summarize', images = []) {
 api.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   (async () => {
     switch (msg.type) {
-      case 'summarize': return summarize(msg.text, msg.mode, msg.images);
+      case 'summarize': return summarize(msg.text, msg.mode, msg.images, msg.length);
       case 'fetchImage': return fetchImage(msg.url);
       case 'peekCache': {
         // instant answer when already in the local cache (no host call)
         const st = await getSettings();
-        const key = await keyOf(st, 'summarize', msg.text, imagesOf(msg.images));
+        const key = await keyOf(st, 'summarize', msg.text, imagesOf(msg.images), lengthOf(msg.length ?? st.length));
         const hit = (await loadCache()).get(key);
         return hit ? { summary: hit.summary, cached: true, key } : null;
       }

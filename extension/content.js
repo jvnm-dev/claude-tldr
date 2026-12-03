@@ -323,7 +323,8 @@
       const images = await grabImages(block.imgs);
       const res = await send({ type: 'summarize', text, images, mode: 'verify' }, 120_000);
       if (!res?.ok || res.data.notAi || !el.isConnected || dismissed.has(sig)) return;
-      attachBox(el, sig, true, () => runSummary(el, block, sig, true)).render(res.data.summary, block.imgs.map(srcOf));
+      attachBox(el, sig, true, () => runSummary(el, block, sig, true), lengthCtl(el, block, sig, lengthNow()))
+        .render(res.data.summary, block.imgs.map(srcOf));
     }
   }
 
@@ -334,22 +335,34 @@
     return Promise.race([call, timeout]);
   }
 
-  async function runSummary(el, block, sig, autoFold) {
+  // TL;DR length, picked in the box: remembered for the next ones, this box is redone at once
+  const LENGTHS = ['short', 'normal', 'long'];
+  const lengthNow = () => (LENGTHS.includes(settings?.length) ? settings.length : 'normal');
+  const lengthCtl = (el, block, sig, value) => ({
+    value,
+    change(v, folded) {
+      if (settings) settings.length = v;
+      Promise.resolve(api.storage.sync.set({ length: v })).catch(() => {});
+      runSummary(el, block, sig, folded, v);
+    },
+  });
+
+  async function runSummary(el, block, sig, autoFold, length = lengthNow()) {
     const retry = () => {
       dismissed.delete(sig);
       const fresh = readBlock(el);
-      runSummary(el, fresh.text ? fresh : block, sig, autoFold);
+      runSummary(el, fresh.text ? fresh : block, sig, autoFold, length);
     };
     // pictures first: once the message is folded, lazy-loaded ones would never load
     const images = await grabImages(block.imgs);
     const srcs = block.imgs.map(srcOf);
     const { text } = block;
-    const box = attachBox(el, sig, autoFold, retry);
+    const box = attachBox(el, sig, autoFold, retry, lengthCtl(el, block, sig, length));
     // 1) instant local cache, 2) otherwise call Claude (the host also has a disk cache)
-    const peek = await send({ type: 'peekCache', text, images }, 5000);
+    const peek = await send({ type: 'peekCache', text, images, length }, 5000);
     if (peek?.ok && peek.data) return box.render(peek.data.summary, srcs);
     box.loading();
-    const res = await send({ type: 'summarize', text, images }, 120_000);
+    const res = await send({ type: 'summarize', text, images, length }, 120_000);
     if (res?.ok) box.render(res.data.summary, srcs);
     else box.error(res?.error || 'erreur inconnue');
   }
@@ -393,20 +406,34 @@
     .thumbs img { height: 72px; max-width: 180px; object-fit: cover; border-radius: 6px; cursor: zoom-in;
       border: 1px solid rgba(217,119,87,.35); background: #fff; }
     .thumbs img.big { height: auto; max-width: 100%; object-fit: contain; cursor: zoom-out; }
+    .len { display: inline-flex; align-items: center; gap: 3px; font-weight: 600; }
+    .len::after { content: "▾"; font-size: 9px; opacity: .7; }
+    .menu { position: fixed; z-index: 2147483647; display: flex; flex-direction: column; min-width: 200px; padding: 4px;
+      font: 12.5px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #3d3929; background: #faf9f5;
+      border: 1px solid rgba(217,119,87,.4); border-radius: 10px; box-shadow: 0 4px 18px rgba(0,0,0,.16); }
+    .menu[hidden] { display: none; }
+    .menu .title { font-size: 11px; font-weight: 600; color: #c2603f; padding: 4px 8px 3px; }
+    .menu button { display: flex; align-items: baseline; gap: 8px; padding: 6px 8px; font-size: 12.5px; opacity: 1; border-radius: 6px; }
+    .menu .hint { font-size: 11px; opacity: .6; }
+    .menu .ck { margin-inline-start: auto; padding-inline-start: 10px; color: #d97757; visibility: hidden; }
+    .menu [aria-checked="true"] { font-weight: 600; }
+    .menu [aria-checked="true"] .ck { visibility: visible; }
+    @media (prefers-color-scheme: dark) { .menu { background: #262624; color: #e8e6dc; border-color: rgba(217,119,87,.5); } .menu .title { color: #e8957a; } }
     .muted { opacity: .7; font-style: italic; margin-top: 4px; }
     .err { color: #c0392b; margin-top: 4px; white-space: pre-wrap; }
     .retry { color: #c2603f; font-weight: 600; margin-top: 4px; display: inline-block; }
     @media (prefers-color-scheme: dark) { .box { background: rgba(217,119,87,.12); border-color: rgba(217,119,87,.4); } .head, .retry { color: #e8957a; } .err { color: #ff8a80; } }
   `;
 
-  function attachBox(el, sig, autoFold = true, retry = null) {
+  function attachBox(el, sig, autoFold = true, retry = null, len = null) {
     el.previousElementSibling?.hasAttribute?.(BOX_ATTR) && el.previousElementSibling.remove();
     const host = document.createElement('div');
     host.setAttribute(BOX_ATTR, '');
     ourHosts.add(host);
     const shadow = host.attachShadow({ mode: 'open' });
     shadow.innerHTML = `<style>${CSS}</style><div class="box"><div class="head"><img class="logo" src="${LOGO}" alt="">TL;DR <span class="tag"></span><span class="sp"></span>
-      <button class="fold"></button><button class="close">✕</button></div><div class="body" dir="auto"></div></div>`;
+      <button class="len"></button><button class="fold"></button><button class="close">✕</button></div><div class="body" dir="auto"></div>
+      <div class="menu" role="menu" hidden></div></div>`;
     shadow.querySelector('.close').title = L('box_close');
     shadow.querySelector('.box').style.color = getComputedStyle(el).color;
     if (isRtl()) shadow.querySelector('.head').dir = 'rtl';
@@ -428,8 +455,43 @@
       host.remove();
     });
 
+    // length menu: Express / Normal / Detailed
+    const lenBtn = shadow.querySelector('.len'), menu = shadow.querySelector('.menu');
+    if (!len) lenBtn.remove();
+    else {
+      lenBtn.textContent = L(`len_${len.value}`);
+      lenBtn.title = L('len_title');
+      const close = () => { menu.hidden = true; };
+      const title = document.createElement('div'); title.className = 'title'; title.textContent = L('len_title');
+      menu.append(title);
+      for (const v of LENGTHS) {
+        const b = document.createElement('button');
+        b.setAttribute('role', 'menuitemradio');
+        b.setAttribute('aria-checked', String(v === len.value));
+        b.innerHTML = '<span class="name"></span><span class="hint"></span><span class="ck">✓</span>';
+        b.querySelector('.name').textContent = L(`len_${v}`);
+        b.querySelector('.hint').textContent = L(`len_${v}_hint`);
+        actions.set(b, () => { close(); if (v !== len.value) len.change(v, folded); });
+        menu.append(b);
+      }
+      actions.set(lenBtn, () => {
+        if (!menu.hidden) return close();
+        // fixed position: never cut off by a scrolling or clipped message list
+        const r = lenBtn.getBoundingClientRect();
+        menu.hidden = false;
+        const w = menu.offsetWidth, h = menu.offsetHeight;
+        menu.style.left = `${Math.max(8, Math.min(r.right - w, innerWidth - w - 8))}px`;
+        menu.style.top = `${r.bottom + 4 + h > innerHeight ? Math.max(8, r.top - h - 4) : r.bottom + 4}px`;
+        setTimeout(() => {
+          // outside clicks never reach us (window handler above), so listen for them here
+          window.addEventListener('pointerdown', (e) => { if (!e.composedPath().includes(host)) close(); }, { capture: true, once: true });
+          window.addEventListener('scroll', close, { capture: true, once: true });
+        });
+      });
+    }
+
     el.parentNode.insertBefore(host, el);
-    if (autoFold) setFolded(true); // wall of text folded by default, the TL;DR takes its place
+    setFolded(!!autoFold); // wall of text folded by default, the TL;DR takes its place
     return {
       loading() { const d = document.createElement('div'); d.className = 'muted'; d.textContent = L('box_loading'); body.replaceChildren(d); },
       render(summary, srcs = []) {
