@@ -408,22 +408,71 @@
     .thumbs img.big { height: auto; max-width: 100%; object-fit: contain; cursor: zoom-out; }
     .len { display: inline-flex; align-items: center; gap: 3px; font-weight: 600; }
     .len::after { content: "▾"; font-size: 9px; opacity: .7; }
-    .menu { position: fixed; z-index: 2147483647; display: flex; flex-direction: column; min-width: 200px; padding: 4px;
-      font: 12.5px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #3d3929; background: #faf9f5;
-      border: 1px solid rgba(217,119,87,.4); border-radius: 10px; box-shadow: 0 4px 18px rgba(0,0,0,.16); }
-    .menu[hidden] { display: none; }
-    .menu .title { font-size: 11px; font-weight: 600; color: #c2603f; padding: 4px 8px 3px; }
-    .menu button { display: flex; align-items: baseline; gap: 8px; padding: 6px 8px; font-size: 12.5px; opacity: 1; border-radius: 6px; }
-    .menu .hint { font-size: 11px; opacity: .6; }
-    .menu .ck { margin-inline-start: auto; padding-inline-start: 10px; color: #d97757; visibility: hidden; }
-    .menu [aria-checked="true"] { font-weight: 600; }
-    .menu [aria-checked="true"] .ck { visibility: visible; }
-    @media (prefers-color-scheme: dark) { .menu { background: #262624; color: #e8e6dc; border-color: rgba(217,119,87,.5); } .menu .title { color: #e8957a; } }
     .muted { opacity: .7; font-style: italic; margin-top: 4px; }
     .err { color: #c0392b; margin-top: 4px; white-space: pre-wrap; }
     .retry { color: #c2603f; font-weight: 600; margin-top: 4px; display: inline-block; }
     @media (prefers-color-scheme: dark) { .box { background: rgba(217,119,87,.12); border-color: rgba(217,119,87,.4); } .head, .retry { color: #e8957a; } .err { color: #ff8a80; } }
   `;
+
+  // Length menu: its own host on top of the page (like the pill), so no site container can clip, move or hide it
+  const MENU_CSS = `
+    :host { all: initial; position: fixed; z-index: 2147483647; top: 0; left: 0; }
+    button { all: unset; cursor: pointer; }
+    button:hover { background: rgba(217,119,87,.15); }
+    .menu { display: flex; flex-direction: column; min-width: 200px; padding: 4px;
+      font: 12.5px/1.3 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: #3d3929; background: #faf9f5;
+      border: 1px solid rgba(217,119,87,.4); border-radius: 10px; box-shadow: 0 4px 18px rgba(0,0,0,.16); }
+    .menu .title { font-size: 11px; font-weight: 600; color: #c2603f; padding: 4px 8px 3px; }
+    .menu button { display: flex; align-items: baseline; gap: 8px; padding: 6px 8px; font-size: 12.5px; border-radius: 6px; }
+    .menu .hint { font-size: 11px; opacity: .6; }
+    .menu .ck { margin-inline-start: auto; padding-inline-start: 10px; color: #d97757; visibility: hidden; }
+    .menu [aria-checked="true"] { font-weight: 600; }
+    .menu [aria-checked="true"] .ck { visibility: visible; }
+    @media (prefers-color-scheme: dark) { .menu { background: #262624; color: #e8e6dc; border-color: rgba(217,119,87,.5); } .menu .title { color: #e8957a; } }
+  `;
+  let openMenu = null; // { host, close }
+
+  function showLengthMenu(anchor, len, folded) {
+    openMenu?.close();
+    const mhost = document.createElement('div');
+    mhost.setAttribute(BOX_ATTR, '');
+    ourHosts.add(mhost);
+    const shadow = mhost.attachShadow({ mode: 'open' });
+    shadow.innerHTML = `<style>${MENU_CSS}</style><div class="menu" role="menu"><div class="title"></div></div>`;
+    const menu = shadow.querySelector('.menu');
+    if (isRtl()) menu.dir = 'rtl';
+    shadow.querySelector('.title').textContent = L('len_title');
+    const close = () => {
+      mhost.remove();
+      window.removeEventListener('pointerdown', onDown, true);
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('resize', close);
+      if (openMenu?.host === mhost) openMenu = null;
+    };
+    for (const v of LENGTHS) {
+      const b = document.createElement('button');
+      b.setAttribute('role', 'menuitemradio');
+      b.setAttribute('aria-checked', String(v === len.value));
+      b.innerHTML = '<span class="name"></span><span class="hint"></span><span class="ck">✓</span>';
+      b.querySelector('.name').textContent = L(`len_${v}`);
+      b.querySelector('.hint').textContent = L(`len_${v}_hint`);
+      actions.set(b, () => { close(); if (v !== len.value) len.change(v, folded); });
+      menu.append(b);
+    }
+    document.documentElement.append(mhost);
+    const r = anchor.getBoundingClientRect();
+    const w = menu.offsetWidth, h = menu.offsetHeight;
+    mhost.style.left = `${Math.max(8, Math.min(r.right - w, innerWidth - w - 8))}px`;
+    mhost.style.top = `${r.bottom + 4 + h > innerHeight ? Math.max(8, r.top - h - 4) : r.bottom + 4}px`;
+    // outside clicks never reach our action handler, so listen for them here
+    const onDown = (e) => { const p = e.composedPath(); if (!p.includes(mhost) && !p.includes(anchor)) close(); };
+    // close only when the button really moved: sites fire scroll events on their own (Jira)
+    const onScroll = () => { const n = anchor.getBoundingClientRect(); if (!anchor.isConnected || Math.abs(n.top - r.top) > 20) close(); };
+    window.addEventListener('pointerdown', onDown, true);
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('resize', close);
+    openMenu = { host: mhost, close, anchor };
+  }
 
   function attachBox(el, sig, autoFold = true, retry = null, len = null) {
     el.previousElementSibling?.hasAttribute?.(BOX_ATTR) && el.previousElementSibling.remove();
@@ -432,8 +481,7 @@
     ourHosts.add(host);
     const shadow = host.attachShadow({ mode: 'open' });
     shadow.innerHTML = `<style>${CSS}</style><div class="box"><div class="head"><img class="logo" src="${LOGO}" alt="">TL;DR <span class="tag"></span><span class="sp"></span>
-      <button class="len"></button><button class="fold"></button><button class="close">✕</button></div><div class="body" dir="auto"></div>
-      <div class="menu" role="menu" hidden></div></div>`;
+      <button class="len"></button><button class="fold"></button><button class="close">✕</button></div><div class="body" dir="auto"></div></div>`;
     shadow.querySelector('.close').title = L('box_close');
     shadow.querySelector('.box').style.color = getComputedStyle(el).color;
     if (isRtl()) shadow.querySelector('.head').dir = 'rtl';
@@ -456,38 +504,12 @@
     });
 
     // length menu: Express / Normal / Detailed
-    const lenBtn = shadow.querySelector('.len'), menu = shadow.querySelector('.menu');
+    const lenBtn = shadow.querySelector('.len');
     if (!len) lenBtn.remove();
     else {
       lenBtn.textContent = L(`len_${len.value}`);
       lenBtn.title = L('len_title');
-      const close = () => { menu.hidden = true; };
-      const title = document.createElement('div'); title.className = 'title'; title.textContent = L('len_title');
-      menu.append(title);
-      for (const v of LENGTHS) {
-        const b = document.createElement('button');
-        b.setAttribute('role', 'menuitemradio');
-        b.setAttribute('aria-checked', String(v === len.value));
-        b.innerHTML = '<span class="name"></span><span class="hint"></span><span class="ck">✓</span>';
-        b.querySelector('.name').textContent = L(`len_${v}`);
-        b.querySelector('.hint').textContent = L(`len_${v}_hint`);
-        actions.set(b, () => { close(); if (v !== len.value) len.change(v, folded); });
-        menu.append(b);
-      }
-      actions.set(lenBtn, () => {
-        if (!menu.hidden) return close();
-        // fixed position: never cut off by a scrolling or clipped message list
-        const r = lenBtn.getBoundingClientRect();
-        menu.hidden = false;
-        const w = menu.offsetWidth, h = menu.offsetHeight;
-        menu.style.left = `${Math.max(8, Math.min(r.right - w, innerWidth - w - 8))}px`;
-        menu.style.top = `${r.bottom + 4 + h > innerHeight ? Math.max(8, r.top - h - 4) : r.bottom + 4}px`;
-        setTimeout(() => {
-          // outside clicks never reach us (window handler above), so listen for them here
-          window.addEventListener('pointerdown', (e) => { if (!e.composedPath().includes(host)) close(); }, { capture: true, once: true });
-          window.addEventListener('scroll', close, { capture: true, once: true });
-        });
-      });
+      actions.set(lenBtn, () => (openMenu?.anchor === lenBtn ? openMenu.close() : showLengthMenu(lenBtn, len, folded)));
     }
 
     el.parentNode.insertBefore(host, el);
