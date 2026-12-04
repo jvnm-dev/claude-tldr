@@ -330,8 +330,16 @@
 
   // Message to the background with a time limit: a lost response no longer blocks the box.
   function send(msg, ms) {
+    // Extension reloaded or updated while the page stayed open: this script is cut off, its messages go nowhere
+    if (!api.runtime?.id) return Promise.resolve({ ok: false, error: L('err_reload') });
     const timeout = new Promise((r) => setTimeout(() => r({ ok: false, error: L('err_timeout') }), ms));
-    const call = Promise.resolve(api.runtime.sendMessage(msg)).catch((e) => ({ ok: false, error: String(e?.message || e) }));
+    const why = (e) => {
+      const m = String(e?.message || e);
+      return /context invalidated|receiving end does not exist|message port closed/i.test(m) && !api.runtime?.id ? L('err_reload') : m;
+    };
+    let call;
+    try { call = Promise.resolve(api.runtime.sendMessage(msg)).catch((e) => ({ ok: false, error: why(e) })); }
+    catch (e) { call = Promise.resolve({ ok: false, error: why(e) }); }
     return Promise.race([call, timeout]);
   }
 
@@ -362,7 +370,7 @@
     const peek = await send({ type: 'peekCache', text, images, length }, 5000);
     if (peek?.ok && peek.data) return box.render(peek.data.summary, srcs);
     box.loading();
-    const res = await send({ type: 'summarize', text, images, length }, 120_000);
+    const res = await send({ type: 'summarize', text, images, length }, 120_000).catch((e) => ({ ok: false, error: String(e?.message || e) }));
     if (res?.ok) box.render(res.data.summary, srcs);
     else box.error(res?.error || 'erreur inconnue');
   }
@@ -490,6 +498,7 @@
     const fold = shadow.querySelector('.fold');
 
     let folded = false;
+    let waitTimer = null;
     const setFolded = (v) => {
       folded = v;
       el.style.display = folded ? 'none' : '';
@@ -515,11 +524,29 @@
     el.parentNode.insertBefore(host, el);
     setFolded(!!autoFold); // wall of text folded by default, the TL;DR takes its place
     return {
-      loading() { const d = document.createElement('div'); d.className = 'muted'; d.textContent = L('box_loading'); body.replaceChildren(d); },
+      loading() {
+        const d = document.createElement('div'); d.className = 'muted'; d.textContent = L('box_loading');
+        body.replaceChildren(d);
+        // never a silent wait: seconds after 5 s, a retry button after 20 s
+        const t0 = Date.now();
+        clearInterval(waitTimer);
+        waitTimer = setInterval(() => {
+          if (!host.isConnected) return clearInterval(waitTimer);
+          const sec = Math.round((Date.now() - t0) / 1000);
+          if (sec >= 5) d.textContent = `${L('box_loading')} ${sec} s`;
+          if (sec >= 20 && retry && !body.querySelector('.retry')) {
+            const b = document.createElement('button'); b.className = 'retry'; b.textContent = L('box_retry');
+            actions.set(b, () => { clearInterval(waitTimer); retry(); });
+            body.append(b);
+          }
+        }, 1000);
+      },
       render(summary, srcs = []) {
+        clearInterval(waitTimer);
         body.replaceChildren(renderSummary(summary, srcs));
       },
       error(msg) {
+        clearInterval(waitTimer);
         setFolded(false); // no summary: give the text back
         const d = document.createElement('div'); d.className = 'err'; d.textContent = msg;
         body.replaceChildren(d);
